@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,7 +78,7 @@ class MainActivity : ComponentActivity() {
                 var granted by remember {
                     mutableStateOf(
                         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                            PackageManager.PERMISSION_GRANTED
+                                PackageManager.PERMISSION_GRANTED
                     )
                 }
                 val launcher = rememberLauncherForActivityResult(
@@ -106,6 +109,7 @@ fun PoseCameraScreen() {
     val exerciseRef = remember { AtomicReference(Exercise.SHOULDER_RAISE) }
     val resetRequested = remember { AtomicBoolean(false) }
     val shoulderCounter = remember { ShoulderRaiseCounter() }
+    var targetReps by remember { mutableStateOf(10) }
     val results = remember { MutableStateFlow<FrameResult?>(null) }
     val result by results.collectAsState()
 
@@ -173,15 +177,29 @@ fun PoseCameraScreen() {
             if (detector == null) {
                 Text(
                     "Model not loaded: ${detectorOrError.exceptionOrNull()?.message}\n" +
-                        "Put your model at app/src/main/assets/${PoseDetector.MODEL_FILE}",
+                            "Put your model at app/src/main/assets/${PoseDetector.MODEL_FILE}",
                     color = Color.Red
                 )
             } else {
                 val r = result
                 val p = r?.person
                 if (exercise == Exercise.SHOULDER_RAISE) {
-                    val st = r?.rehab ?: RehabState()
-                    Text("Reps: ${st.reps}", color = Color.White, fontSize = 30.sp)
+                    val st = r?.rehab ?: RehabState(targetReps = targetReps)
+                    Text("Reps: ${st.reps} / $targetReps", color = Color.White, fontSize = 30.sp)
+                    Text("Live accuracy: ${st.liveAccuracy}%", color = accuracyColor(st.liveAccuracy), fontSize = 26.sp)
+                    LinearProgressIndicator(
+                        progress = { st.liveAccuracy / 100f },
+                        color = accuracyColor(st.liveAccuracy),
+                        modifier = Modifier.width(240.dp).height(12.dp),
+                    )
+                    if (st.setComplete) {
+                        Text("Set complete!", color = Color(0xFF00E676), fontSize = 24.sp)
+                    }
+                    Text(
+                        "Rep accuracy: last ${st.lastRepAccuracy?.let { "$it%" } ?: "--"}" +
+                                "  ·  average ${st.averageAccuracy?.let { "$it%" } ?: "--"}",
+                        color = accuracyColor(st.averageAccuracy), fontSize = 20.sp
+                    )
                     Text("Arm angle: ${st.angle}°  (${st.stage})", color = Color.White, fontSize = 20.sp)
                     Text(st.formMessage, color = Color(0xFFFFD600), fontSize = 20.sp)
                 } else {
@@ -213,6 +231,24 @@ fun PoseCameraScreen() {
                     )
                 }
             }
+            if (exercise == Exercise.SHOULDER_RAISE) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.background(Color(0x99000000)).padding(horizontal = 8.dp),
+                ) {
+                    Text("Target reps", color = Color.White, fontSize = 18.sp)
+                    Button(onClick = {
+                        targetReps = (targetReps - 1).coerceAtLeast(1)
+                        shoulderCounter.targetReps = targetReps
+                    }) { Text("−", fontSize = 20.sp) }
+                    Text("$targetReps", color = Color.White, fontSize = 24.sp)
+                    Button(onClick = {
+                        targetReps = (targetReps + 1).coerceAtMost(50)
+                        shoulderCounter.targetReps = targetReps
+                    }) { Text("+", fontSize = 20.sp) }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { useFrontCamera = !useFrontCamera }) {
                     Text(if (useFrontCamera) "Back cam" else "Front cam")
@@ -226,6 +262,14 @@ fun PoseCameraScreen() {
             }
         }
     }
+}
+
+/** Green for good accuracy, amber for OK, red for poor. White before the first rep. */
+fun accuracyColor(accuracy: Int?): Color = when {
+    accuracy == null -> Color.White
+    accuracy >= 80 -> Color(0xFF00E676)
+    accuracy >= 50 -> Color(0xFFFFD600)
+    else -> Color(0xFFFF5252)
 }
 
 /** Converts the camera frame to an upright Bitmap, runs the model, publishes the result. */

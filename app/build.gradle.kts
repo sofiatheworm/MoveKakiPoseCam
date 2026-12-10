@@ -30,6 +30,7 @@ android {
     }
     buildFeatures {
         compose = true
+        mlModelBinding = true
     }
     // Keep the .tflite uncompressed so LiteRT can memory-map it from assets.
     androidResources {
@@ -44,6 +45,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("org.tensorflow:tensorflow-lite-metadata:0.2.0")
+    implementation("org.tensorflow:tensorflow-lite-support:0.5.0")
     // Compose
     val composeBom = platform("androidx.compose:compose-bom:2025.09.00")
     implementation(composeBom)

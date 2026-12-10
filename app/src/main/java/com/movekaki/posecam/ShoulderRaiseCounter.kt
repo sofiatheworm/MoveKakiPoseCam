@@ -6,9 +6,18 @@ import kotlin.math.max
 /** What the screen shows for an exercise. */
 data class RehabState(
     val reps: Int = 0,
+    val targetReps: Int = 10,
     val stage: String = "DOWN",
     val angle: Int = 0,
     val formMessage: String = "Position yourself in frame",
+    /** Form accuracy of the last finished rep, 0..100, or null before the first rep. */
+    val lastRepAccuracy: Int? = null,
+    /** Average form accuracy over all reps so far, 0..100, or null before the first rep. */
+    val averageAccuracy: Int? = null,
+    /** True once reps reaches targetReps. */
+    val setComplete: Boolean = false,
+    /** Live accuracy for this frame, 0..100: how close the arm is to the target angle, minus a penalty for uneven shoulders. */
+    val liveAccuracy: Int = 0,
 )
 
 /**
@@ -18,8 +27,14 @@ data class RehabState(
  * of the two sides counts. A rep is: arm goes above [targetAngle], is held there for
  * [holdMillis], then comes back below [restAngle] before the next rep can start.
  *
- * It only needs a [Person] from [PoseDetector], so it does not care which model or input size
- * is used. Not thread-safe: call it from the camera analysis thread only.
+ * Live accuracy (every frame) = arm angle / target angle, capped at 100%, times 0.7 if the
+ * shoulders are not level. It climbs from 0% to 100% as the arm is raised.
+ *
+ * Accuracy of a rep = percentage of frames during that rep (from the arm leaving the rest
+ * position until the rep is counted) where the shoulders were level. Session accuracy =
+ * average over the reps done.
+ *
+ * Counting stops once [targetReps] is reached. Call update() from the camera thread only.
  */
 class ShoulderRaiseCounter(
     private val restAngle: Float = 35f,
@@ -27,26 +42,51 @@ class ShoulderRaiseCounter(
     private val holdMillis: Long = 1500L,
     private val maxShoulderTilt: Float = 0.12f, // difference in shoulder height, as a fraction of frame height
 ) {
+    /** Set from the UI thread. */
+    @Volatile var targetReps: Int = 10
+
     private var reps = 0
     private var stage = "DOWN"
     private var holdStartTime: Long? = null
 
+    // Accuracy tracking for the rep in progress
+    private var repFrames = 0
+    private var repGoodFrames = 0
+    private val repAccuracies = mutableListOf<Int>()
+
     fun reset() {
         reps = 0; stage = "DOWN"; holdStartTime = null
+        repFrames = 0; repGoodFrames = 0
+        repAccuracies.clear()
     }
+
+    private fun state(angle: Int, msg: String, live: Int = 0) = RehabState(
+        reps = reps,
+        targetReps = targetReps,
+        stage = stage,
+        angle = angle,
+        formMessage = msg,
+        lastRepAccuracy = repAccuracies.lastOrNull(),
+        averageAccuracy = if (repAccuracies.isEmpty()) null else repAccuracies.average().toInt(),
+        setComplete = reps >= targetReps,
+        liveAccuracy = live,
+    )
 
     /**
      * Updates the counter with one frame. [aspect] = frame width / height.
      * [nowMillis] should be a monotonic clock, e.g. SystemClock.uptimeMillis().
      */
     fun update(person: Person?, aspect: Float, nowMillis: Long): RehabState {
-        if (person == null) return RehabState(reps, stage, 0, "Position yourself in frame")
+        if (reps >= targetReps) return state(0, "Set complete! Well done")
+        if (person == null) return state(0, "Position yourself in frame")
         val k = person.keypoints
 
         var formMsg = "Good posture"
+        var goodForm = true
         val ls = k[Coco.LEFT_SHOULDER]; val rs = k[Coco.RIGHT_SHOULDER]
         if (ls.score > 0.5f && rs.score > 0.5f && abs(ls.y - rs.y) > maxShoulderTilt) {
             formMsg = "Keep shoulders level!"
+            goodForm = false
         }
 
         // Hip is allowed a slightly lower score (0.4) than shoulder/elbow (0.5), as in the original.
@@ -57,29 +97,42 @@ class ShoulderRaiseCounter(
         val left = sideAngle(Coco.LEFT_HIP, Coco.LEFT_SHOULDER, Coco.LEFT_ELBOW)
         val right = sideAngle(Coco.RIGHT_HIP, Coco.RIGHT_SHOULDER, Coco.RIGHT_ELBOW)
         if (left == null && right == null) {
-            return RehabState(reps, stage, 0, "Step back so hips & arms are visible")
+            return state(0, "Step back so hips & arms are visible")
         }
         val angle = max(left ?: -1f, right ?: -1f)
+
+        // Live accuracy: rises with the arm, 100% at the target angle; uneven shoulders cost 30%.
+        val rangePart = (angle / targetAngle).coerceIn(0f, 1f)
+        val live = (100 * rangePart * (if (goodForm) 1f else 0.7f)).toInt()
+
+        // Count form frames while a rep is in progress (arm up from rest, rep not yet counted).
+        if (stage == "DOWN" && angle >= restAngle) {
+            repFrames++
+            if (goodForm) repGoodFrames++
+        }
 
         if (angle < restAngle) {
             stage = "DOWN"
             holdStartTime = null
+            repFrames = 0; repGoodFrames = 0 // arm back at rest: next rep starts fresh
         } else if (angle >= targetAngle && stage == "DOWN") {
             val start = holdStartTime ?: nowMillis.also { holdStartTime = it }
             val elapsed = nowMillis - start
             if (elapsed >= holdMillis) {
                 stage = "HOLD_DONE"
                 reps++
-                formMsg = "Great rep! Lower slowly"
-            } else {
+                repAccuracies.add(if (repFrames == 0) 100 else 100 * repGoodFrames / repFrames)
+                formMsg = if (reps >= targetReps) "Set complete! Well done" else "Great rep! Lower slowly"
+            } else if (goodForm) {
                 formMsg = "Hold steady: %.1fs".format((holdMillis - elapsed) / 1000.0)
             }
         } else if (angle < targetAngle && stage == "DOWN") {
             holdStartTime = null // dropped below target before the hold finished
-        } else if (stage == "HOLD_DONE" && formMsg == "Good posture") {
+            if (goodForm) formMsg = "Raise your arms higher"
+        } else if (stage == "HOLD_DONE" && goodForm) {
             formMsg = "Lower your arms to start the next rep"
         }
-        return RehabState(reps, stage, angle.toInt(), formMsg)
+        return state(angle.toInt(), formMsg, live)
     }
 
     /** Angle at b (degrees, 0..180), corrected for the frame's aspect ratio. */
