@@ -3,6 +3,12 @@ package com.movekaki.posecam
 import kotlin.math.acos
 import kotlin.math.sqrt
 
+/** One keypoint for the rep counters. x and y are 0..1, score is 0..1. */
+data class Keypoint(val x: Float, val y: Float, val score: Float)
+
+/** One person for the rep counters: 17 COCO keypoints plus the detection confidence. */
+data class Person(val score: Float, val keypoints: List<Keypoint>)
+
 /** COCO 17-keypoint order, which YOLO11-Pose uses. */
 object Coco {
     const val NOSE = 0
