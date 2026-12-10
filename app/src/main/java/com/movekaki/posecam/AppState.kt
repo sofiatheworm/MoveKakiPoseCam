@@ -35,6 +35,7 @@ sealed class Screen {
     data object Results : Screen()
     data object Progress : Screen()
     data object Settings : Screen()
+    data object Eq5d : Screen()
 }
 
 /** Holds everything the screens need. Created once in MainActivity. */

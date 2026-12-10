@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.movekaki.posecam.AppState
+import com.movekaki.posecam.i18n.Q
 import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.Screen
 import com.movekaki.posecam.data.FoodType
@@ -131,6 +132,7 @@ fun HomeScreen(app: AppState) {
                 }
             }
 
+            BigOutlineButton(Q.homeButton, Modifier.fillMaxWidth()) { app.go(Screen.Eq5d) }
             BigOutlineButton(T.myProgress, Modifier.fillMaxWidth()) { app.go(Screen.Progress) }
             BigOutlineButton(T.settings, Modifier.fillMaxWidth()) { app.go(Screen.Settings) }
         }

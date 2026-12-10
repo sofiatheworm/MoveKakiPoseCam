@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
 import com.movekaki.posecam.ui.CreateAccountScreen
+import com.movekaki.posecam.ui.Eq5dScreen
 import com.movekaki.posecam.ui.ExercisePickScreen
 import com.movekaki.posecam.ui.GameScreen
 import com.movekaki.posecam.ui.HomeScreen
@@ -60,6 +61,7 @@ class MainActivity : ComponentActivity() {
                         Screen.Results -> ResultsScreen(app)
                         Screen.Progress -> ProgressScreen(app)
                         Screen.Settings -> SettingsScreen(app)
+                        Screen.Eq5d -> Eq5dScreen(app)
                     }
                 }
             }
