@@ -18,7 +18,32 @@ data class RehabState(
     val setComplete: Boolean = false,
     /** Live accuracy for this frame, 0..100: how close the arm is to the target angle, minus a penalty for uneven shoulders. */
     val liveAccuracy: Int = 0,
+    /** Accuracy of every finished rep in this set, 0..100 each. */
+    val repAccuracies: List<Int> = emptyList(),
+    /** Highest arm angle reached during this set, in degrees. */
+    val maxAngle: Int = 0,
+    /** Wall-clock time (System.currentTimeMillis) when the first rep started, or null before that. */
+    val startedAtMillis: Long? = null,
 )
+
+/** The three parts of a session score, each 0..100, and the weighted total. */
+data class SessionScore(val form: Int, val reps: Int, val range: Int, val total: Int)
+
+/**
+ * Session score out of 100 = 50% form + 30% reps + 20% range of motion.
+ * - form  = average rep accuracy (0..100)
+ * - reps  = reps done / target reps, capped at 100%
+ * - range = highest arm angle / target angle, capped at 100%
+ * The website should use this same formula if it ever needs to recalculate a score.
+ */
+fun sessionScore(state: RehabState, targetAngle: Float): SessionScore {
+    val form = state.averageAccuracy ?: 0
+    val reps = if (state.targetReps <= 0) 0
+    else (100 * state.reps / state.targetReps).coerceIn(0, 100)
+    val range = (100 * state.maxAngle / targetAngle).toInt().coerceIn(0, 100)
+    val total = Math.round(0.5 * form + 0.3 * reps + 0.2 * range).toInt()
+    return SessionScore(form, reps, range, total)
+}
 
 /**
  * Shoulder raise (abduction) rep counter, ported from the team's Python script.
@@ -38,7 +63,7 @@ data class RehabState(
  */
 class ShoulderRaiseCounter(
     private val restAngle: Float = 35f,
-    private val targetAngle: Float = 85f,
+    val targetAngle: Float = 85f,
     private val holdMillis: Long = 1500L,
     private val maxShoulderTilt: Float = 0.12f, // difference in shoulder height, as a fraction of frame height
 ) {
@@ -54,10 +79,15 @@ class ShoulderRaiseCounter(
     private var repGoodFrames = 0
     private val repAccuracies = mutableListOf<Int>()
 
+    // Set-level tracking, saved to the database when the set ends
+    private var maxAngle = 0f
+    private var startedAtMillis: Long? = null
+
     fun reset() {
         reps = 0; stage = "DOWN"; holdStartTime = null
         repFrames = 0; repGoodFrames = 0
         repAccuracies.clear()
+        maxAngle = 0f; startedAtMillis = null
     }
 
     private fun state(angle: Int, msg: String, live: Int = 0) = RehabState(
@@ -70,6 +100,9 @@ class ShoulderRaiseCounter(
         averageAccuracy = if (repAccuracies.isEmpty()) null else repAccuracies.average().toInt(),
         setComplete = reps >= targetReps,
         liveAccuracy = live,
+        repAccuracies = repAccuracies.toList(),
+        maxAngle = maxAngle.toInt(),
+        startedAtMillis = startedAtMillis,
     )
 
     /**
@@ -100,6 +133,7 @@ class ShoulderRaiseCounter(
             return state(0, "Step back so hips & arms are visible")
         }
         val angle = max(left ?: -1f, right ?: -1f)
+        if (angle > maxAngle) maxAngle = angle
 
         // Live accuracy: rises with the arm, 100% at the target angle; uneven shoulders cost 30%.
         val rangePart = (angle / targetAngle).coerceIn(0f, 1f)
@@ -107,6 +141,7 @@ class ShoulderRaiseCounter(
 
         // Count form frames while a rep is in progress (arm up from rest, rep not yet counted).
         if (stage == "DOWN" && angle >= restAngle) {
+            if (startedAtMillis == null) startedAtMillis = System.currentTimeMillis()
             repFrames++
             if (goodForm) repGoodFrames++
         }

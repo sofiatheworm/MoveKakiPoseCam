@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "46908286950",
+    "project_id": "movekakis",
+    "storage_bucket": "movekakis.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:46908286950:android:b628247bbe3fc560051827",
+        "android_client_info": {
+          "package_name": "com.movekaki.posecam"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD0k-t5BYUeIDyepqZzqvSR2iv0ukUqOK8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

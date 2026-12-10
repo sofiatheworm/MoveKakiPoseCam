@@ -38,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,7 +58,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-enum class Exercise(val label: String) { KNEE_ANGLES("Knee angles"), SHOULDER_RAISE("Shoulder raise") }
+enum class Exercise(val label: String) { KNEE_ANGLES("Knee extension"), SHOULDER_RAISE("Shoulder raise") }
 
 /** What the analyzer produces for each frame. Width/height are of the upright frame. */
 data class FrameResult(
@@ -65,7 +66,7 @@ data class FrameResult(
     val frameWidth: Int,
     val frameHeight: Int,
     val inferenceMs: Long,
-    /** Set when the shoulder raise exercise is selected. */
+    /** Rep counter output for the selected exercise. */
     val rehab: RehabState? = null,
 )
 
@@ -109,9 +110,62 @@ fun PoseCameraScreen() {
     val exerciseRef = remember { AtomicReference(Exercise.SHOULDER_RAISE) }
     val resetRequested = remember { AtomicBoolean(false) }
     val shoulderCounter = remember { ShoulderRaiseCounter() }
+    val kneeCounter = remember { KneeExtensionCounter() }
     var targetReps by remember { mutableStateOf(10) }
     val results = remember { MutableStateFlow<FrameResult?>(null) }
     val result by results.collectAsState()
+
+    // Database saving: one save per set. Reset clears these.
+    var savedThisSet by remember { mutableStateOf(false) }
+    // Sets the target reps on both counters.
+    fun applyTargetReps(reps: Int) {
+        targetReps = reps
+        shoulderCounter.targetReps = reps
+        kneeCounter.targetReps = reps
+    }
+    // The physio's assignments from the database set the target reps for each exercise.
+    val assignmentIds = remember { mutableStateMapOf<Exercise, String?>() }
+    val assignedReps = remember { mutableStateMapOf<Exercise, Int>() }
+    LaunchedEffect(Unit) {
+        Exercise.entries.forEach { e ->
+            SessionRepository.loadAssignment(e) { id, reps ->
+                assignmentIds[e] = id
+                if (reps != null) {
+                    assignedReps[e] = reps
+                    if (exerciseRef.get() == e) applyTargetReps(reps)
+                }
+            }
+        }
+    }
+    fun targetAngleOf(e: Exercise) =
+        if (e == Exercise.SHOULDER_RAISE) shoulderCounter.targetAngle else kneeCounter.targetAngle
+    var saveStatus by remember { mutableStateOf<String?>(null) }
+    fun saveSet(state: RehabState) {
+        if (savedThisSet || state.reps == 0) return
+        savedThisSet = true
+        val ex = exercise
+        val score = sessionScore(state, targetAngleOf(ex)).total
+        saveStatus = "Saving..."
+        SessionRepository.save(ex, assignmentIds[ex], state, targetAngleOf(ex)) { error, todayAverage ->
+            saveStatus = when {
+                error != null -> "Save failed: $error"
+                todayAverage != null -> "Saved · session score $score / 100\nToday's average: $todayAverage / 100"
+                else -> "Saved · score $score / 100"
+            }
+            if (error != null) savedThisSet = false // allow trying again
+        }
+    }
+    fun resetSet() {
+        resetRequested.set(true)
+        savedThisSet = false
+        saveStatus = null
+    }
+    // Save automatically as soon as the set is complete.
+    val setComplete = result?.rehab?.setComplete == true
+    LaunchedEffect(setComplete) {
+        val st = result?.rehab
+        if (setComplete && st != null) saveSet(st)
+    }
 
     // Load the model once. If pose.tflite is missing, show the error instead of crashing.
     val detectorOrError = remember {
@@ -148,7 +202,7 @@ fun PoseCameraScreen() {
                 .build()
             if (detector != null) {
                 analysis.setAnalyzer(analysisExecutor) { image ->
-                    analyzeFrame(image, detector, results, exerciseRef.get(), shoulderCounter, resetRequested)
+                    analyzeFrame(image, detector, results, exerciseRef.get(), shoulderCounter, kneeCounter, resetRequested)
                 }
             }
             val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
@@ -183,7 +237,7 @@ fun PoseCameraScreen() {
             } else {
                 val r = result
                 val p = r?.person
-                if (exercise == Exercise.SHOULDER_RAISE) {
+                run {
                     val st = r?.rehab ?: RehabState(targetReps = targetReps)
                     Text("Reps: ${st.reps} / $targetReps", color = Color.White, fontSize = 30.sp)
                     Text("Live accuracy: ${st.liveAccuracy}%", color = accuracyColor(st.liveAccuracy), fontSize = 26.sp)
@@ -195,19 +249,15 @@ fun PoseCameraScreen() {
                     if (st.setComplete) {
                         Text("Set complete!", color = Color(0xFF00E676), fontSize = 24.sp)
                     }
+                    saveStatus?.let { Text(it, color = Color(0xFF80D8FF), fontSize = 20.sp) }
                     Text(
                         "Rep accuracy: last ${st.lastRepAccuracy?.let { "$it%" } ?: "--"}" +
                                 "  ·  average ${st.averageAccuracy?.let { "$it%" } ?: "--"}",
                         color = accuracyColor(st.averageAccuracy), fontSize = 20.sp
                     )
-                    Text("Arm angle: ${st.angle}°  (${st.stage})", color = Color.White, fontSize = 20.sp)
+                    val angleLabel = if (exercise == Exercise.SHOULDER_RAISE) "Arm angle" else "Knee angle"
+                    Text("$angleLabel: ${st.angle}°  (${st.stage})", color = Color.White, fontSize = 20.sp)
                     Text(st.formMessage, color = Color(0xFFFFD600), fontSize = 20.sp)
-                } else {
-                    val aspect = if (r != null) r.frameWidth.toFloat() / r.frameHeight else 1f
-                    val left = p?.let { leftKneeAngle(it, aspect) }
-                    val right = p?.let { rightKneeAngle(it, aspect) }
-                    Text("Left knee:  ${left?.let { "%.0f°".format(it) } ?: "--"}", color = Color.White, fontSize = 22.sp)
-                    Text("Right knee: ${right?.let { "%.0f°".format(it) } ?: "--"}", color = Color.White, fontSize = 22.sp)
                 }
                 Text(
                     if (p == null) "No person" else "Person %.2f".format(p.score),
@@ -226,12 +276,18 @@ fun PoseCameraScreen() {
                 Exercise.entries.forEach { e ->
                     FilterChip(
                         selected = exercise == e,
-                        onClick = { exercise = e; exerciseRef.set(e) },
+                        onClick = {
+                            if (exercise != e) {
+                                exercise = e; exerciseRef.set(e)
+                                resetSet()
+                                assignedReps[e]?.let { applyTargetReps(it) }
+                            }
+                        },
                         label = { Text(e.label, color = Color.White) },
                     )
                 }
             }
-            if (exercise == Exercise.SHOULDER_RAISE) {
+            run {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -239,13 +295,11 @@ fun PoseCameraScreen() {
                 ) {
                     Text("Target reps", color = Color.White, fontSize = 18.sp)
                     Button(onClick = {
-                        targetReps = (targetReps - 1).coerceAtLeast(1)
-                        shoulderCounter.targetReps = targetReps
+                        applyTargetReps((targetReps - 1).coerceAtLeast(1))
                     }) { Text("−", fontSize = 20.sp) }
                     Text("$targetReps", color = Color.White, fontSize = 24.sp)
                     Button(onClick = {
-                        targetReps = (targetReps + 1).coerceAtMost(50)
-                        shoulderCounter.targetReps = targetReps
+                        applyTargetReps((targetReps + 1).coerceAtMost(50))
                     }) { Text("+", fontSize = 20.sp) }
                 }
             }
@@ -256,8 +310,17 @@ fun PoseCameraScreen() {
                 Button(onClick = { showSkeleton = !showSkeleton }) {
                     Text(if (showSkeleton) "Hide skeleton" else "Show skeleton")
                 }
-                if (exercise == Exercise.SHOULDER_RAISE) {
-                    Button(onClick = { resetRequested.set(true) }) { Text("Reset") }
+                run {
+                    val st = result?.rehab
+                    // Finish early: saves the reps done so far, then starts a new set.
+                    if (st != null && st.reps > 0 && !st.setComplete && !savedThisSet) {
+                        Button(onClick = {
+                            saveSet(st) // keeps the "Saved" message on screen
+                            resetRequested.set(true)
+                            savedThisSet = false // so the next set can be saved too
+                        }) { Text("Finish set") }
+                    }
+                    Button(onClick = { resetSet() }) { Text("Reset") }
                 }
             }
         }
@@ -279,6 +342,7 @@ private fun analyzeFrame(
     results: MutableStateFlow<FrameResult?>,
     exercise: Exercise,
     shoulderCounter: ShoulderRaiseCounter,
+    kneeCounter: KneeExtensionCounter,
     resetRequested: AtomicBoolean,
 ) {
     image.use {
@@ -296,10 +360,13 @@ private fun analyzeFrame(
             null
         }
         val ms = SystemClock.uptimeMillis() - t0
-        if (resetRequested.getAndSet(false)) shoulderCounter.reset()
-        val rehab = if (exercise == Exercise.SHOULDER_RAISE) {
-            shoulderCounter.update(person, upright.width.toFloat() / upright.height, SystemClock.uptimeMillis())
-        } else null
+        if (resetRequested.getAndSet(false)) { shoulderCounter.reset(); kneeCounter.reset() }
+        val aspect = upright.width.toFloat() / upright.height
+        val now = SystemClock.uptimeMillis()
+        val rehab = when (exercise) {
+            Exercise.SHOULDER_RAISE -> shoulderCounter.update(person, aspect, now)
+            Exercise.KNEE_ANGLES -> kneeCounter.update(person, aspect, now)
+        }
         results.value = FrameResult(person, upright.width, upright.height, ms, rehab)
     }
 }

@@ -4,6 +4,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -30,7 +31,6 @@ android {
     }
     buildFeatures {
         compose = true
-        mlModelBinding = true
     }
     // Keep the .tflite uncompressed so LiteRT can memory-map it from assets.
     androidResources {
@@ -45,8 +45,6 @@ kotlin {
 }
 
 dependencies {
-    implementation("org.tensorflow:tensorflow-lite-metadata:0.2.0")
-    implementation("org.tensorflow:tensorflow-lite-support:0.5.0")
     // Compose
     val composeBom = platform("androidx.compose:compose-bom:2025.09.00")
     implementation(composeBom)
@@ -68,4 +66,8 @@ dependencies {
     // LiteRT (the new name for TensorFlow Lite). We use its classic Interpreter API on CPU.
     // Keep this at 2.x: models exported by Ultralytics 8.4+ (via litert-torch) need a recent runtime.
     implementation("com.google.ai.edge.litert:litert:2.3.0")
+
+    // Firebase (the BoM picks matching versions for every Firebase library)
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-firestore")
 }
