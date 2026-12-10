@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import com.movekaki.posecam.game.RowingGame
+import com.movekaki.posecam.i18n.T
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -25,8 +26,8 @@ import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.random.Random
 
-val PlayerColors = listOf(Color(0xFFFF6F00), Color(0xFF8E24AA))
-private val RivalColor = Color(0xFF78909C)
+val PlayerColors = listOf(Color(0xFFC0703F), Color(0xFF7D6A9E))
+private val RivalColor = Color(0xFF8A979D)
 
 /**
  * Side view of the river race. The view follows the leading player's boat.
@@ -63,8 +64,8 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
         }
 
         // ---------- sky ----------
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF81D4FA), Color(0xFFE1F5FE)), 0f, waterTop), size = Size(w, waterTop))
-        drawCircle(Color(0xFFFFE082), h * 0.07f, Offset(w * 0.85f, h * 0.12f))
+        drawRect(Brush.verticalGradient(listOf(Color(0xFFB4D3DF), Color(0xFFEEF3F2)), 0f, waterTop), size = Size(w, waterTop))
+        drawCircle(Color(0xFFF1DDA8), h * 0.07f, Offset(w * 0.85f, h * 0.12f))
         // clouds (slow parallax)
         for (i in 0 until 4) {
             val cx = ((i * 0.33f * w - camM * pxPerM * 0.1f) % (w * 1.3f) + w * 1.3f) % (w * 1.3f) - w * 0.15f
@@ -82,7 +83,7 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
             val r = Random(i * 7919)
             val bh = h * (0.12f + r.nextFloat() * 0.14f)
             val x = i * blockW - par
-            val col = listOf(Color(0xFFB0BEC5), Color(0xFFCFD8DC), Color(0xFFFFCCBC), Color(0xFFC5E1A5))[r.nextInt(4)]
+            val col = listOf(Color(0xFFBCC4C7), Color(0xFFD6DBDC), Color(0xFFE8CDBF), Color(0xFFCAD8B8))[r.nextInt(4)]
             drawRect(col, Offset(x, waterTop - h * 0.05f - bh), Size(blockW * 0.85f, bh))
             for (row in 0 until (bh / (h * 0.03f)).toInt()) {
                 drawRect(Color(0x55FFFFFF), Offset(x + blockW * 0.1f, waterTop - h * 0.05f - bh + row * h * 0.03f + h * 0.008f), Size(blockW * 0.65f, h * 0.012f))
@@ -90,14 +91,14 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
         }
 
         // ---------- river bank + trees (parallax 0.6) ----------
-        drawRect(Color(0xFF7CB342), Offset(0f, waterTop - h * 0.06f), Size(w, h * 0.065f))
+        drawRect(Color(0xFF93AD78), Offset(0f, waterTop - h * 0.06f), Size(w, h * 0.065f))
         val treeGap = w * 0.12f
         val tPar = camM * pxPerM * 0.6f
         val firstTree = floor(tPar / treeGap).toInt() - 1
         for (i in firstTree..firstTree + 10) {
             val x = i * treeGap - tPar + (Random(i).nextFloat() * treeGap * 0.4f)
             drawRect(Color(0xFF6D4C41), Offset(x - h * 0.006f, waterTop - h * 0.1f), Size(h * 0.012f, h * 0.05f))
-            drawCircle(Color(0xFF388E3C), h * 0.035f, Offset(x, waterTop - h * 0.11f))
+            drawCircle(Color(0xFF678F69), h * 0.035f, Offset(x, waterTop - h * 0.11f))
         }
 
         // ---------- water ----------
@@ -122,7 +123,7 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
             if (m < game.raceLength) {
                 val x = sx(m)
                 val bob = sin(t * 2f + m) * h * 0.006f
-                drawCircle(Color(0xFFFF5252), h * 0.018f, Offset(x, waterTop + h * 0.035f + bob))
+                drawCircle(Color(0xFFD27A72), h * 0.018f, Offset(x, waterTop + h * 0.035f + bob))
                 label("${m.toInt()}m", x, waterTop + h * 0.015f, h * 0.035f, MK.TealDark)
             }
             m += 10f
@@ -136,7 +137,7 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
             for (r in 0 until 3) for (c in 0 until 4) {
                 drawRect(if ((r + c) % 2 == 0) Color.Black else Color.White, Offset(fx + c * sq, waterTop - h * 0.2f + r * sq), Size(sq, sq))
             }
-            label("FINISH", fx + sq * 2, waterTop - h * 0.22f, h * 0.045f, MK.Bad)
+            label(T.finishLine, fx + sq * 2, waterTop - h * 0.22f, h * 0.045f, MK.Bad)
         }
 
         // ---------- lanes ----------
@@ -202,7 +203,7 @@ fun RiverView(game: RowingGame, nowMs: Long, playerNames: List<String>, modifier
         val firstFinish = game.boats.mapNotNull { it.finishedAtMs }.minOrNull()
         if (firstFinish != null) {
             val ft = (nowMs - firstFinish) / 1000f
-            val colors = listOf(Color.Red, Color.Yellow, Color.Green, Color.Magenta, Color.Cyan, MK.Orange)
+            val colors = listOf(Color(0xFFD9857A), Color(0xFFEACB7A), Color(0xFF9CC29A), Color(0xFFB79CC9), Color(0xFF8EC3CC), MK.Orange)
             for (i in 0 until 60) {
                 val r = Random(i)
                 val x = r.nextFloat() * w + sin(ft * 3f + i) * 20f

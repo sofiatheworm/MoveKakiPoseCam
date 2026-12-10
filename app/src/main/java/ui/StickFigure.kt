@@ -7,12 +7,16 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.sp
 import com.movekaki.posecam.data.ExerciseType
 
 /**
@@ -61,9 +65,14 @@ private val BONES = listOf(
 
 @Composable
 fun StickFigure(exercise: ExerciseType, modifier: Modifier = Modifier, color: Color = MK.TealDark) {
+    // exercises the physio made on the website have no animation yet: show their picture instead
+    if (!exercise.builtIn) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text(exercise.emoji, fontSize = 120.sp) }
+        return
+    }
     val (a, b) = when (exercise) {
         ExerciseType.SHOULDER_RAISE -> ARM_A to SHOULDER_B
-        ExerciseType.KNEE_EXTENSION -> SIT to KNEE_EXT
+        else -> SIT to KNEE_EXT
     }
     val seated = exercise == ExerciseType.KNEE_EXTENSION
     val dur = (exercise.tempoSec * 500).toInt()   // half a rep each way

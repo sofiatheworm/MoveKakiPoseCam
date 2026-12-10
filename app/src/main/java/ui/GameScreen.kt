@@ -51,12 +51,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.movekaki.posecam.AppState
+import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.Screen
+import com.movekaki.posecam.data.AngleStats
 import com.movekaki.posecam.data.ExerciseType
+import com.movekaki.posecam.data.RoomPlayer
+import com.movekaki.posecam.data.Rooms
+import com.movekaki.posecam.i18n.A
 import com.movekaki.posecam.exercise.ExerciseAnalyzer
 import com.movekaki.posecam.exercise.FrameResult
 import com.movekaki.posecam.game.RowingGame
@@ -68,10 +74,25 @@ import kotlinx.coroutines.isActive
 private enum class Phase { SETUP, COUNTDOWN, PLAYING, PAUSED, FINISHED }
 private enum class ModelState { LOADING, READY, MISSING }
 
+/**
+ * The race. [players] = 1 or 2 people in front of this phone's camera.
+ * [room] = the game code when racing a family member who is on another phone: then this camera
+ * follows one person (boat 1), and boat 2 moves with the rep counts the other phone shares.
+ */
 @Composable
-fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
+fun GameScreen(app: AppState, exercise: ExerciseType, players: Int, room: String? = null) {
     val context = LocalContext.current
-    val reps = app.repsFor(exercise)
+    val online = room != null
+    // the physio's plan, or for a family game the room's exercise
+    val plan = remember { app.planForGame(room) }
+    val reps = plan.repsFor(exercise)
+    // angles, hold time and pace for this patient, from the database (kept for the whole race)
+    val settings = remember { plan.settingsFor(exercise) }
+    /** People this camera follows. */
+    val localCount = if (online) 1 else players
+    /** Boats on the river. */
+    val boatCount = if (online) 2 else players
+    var partner by remember { mutableStateOf<RoomPlayer?>(null) }
 
     // ---- camera permission ----
     var hasCamera by remember {
@@ -104,19 +125,50 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
 
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
-    var assigned by remember { mutableStateOf<List<Person?>>(List(players) { null }) }
-    var results by remember { mutableStateOf<List<FrameResult?>>(List(players) { null }) }
+    var assigned by remember { mutableStateOf<List<Person?>>(List(localCount) { null }) }
+    var results by remember { mutableStateOf<List<FrameResult?>>(List(localCount) { null }) }
     var visibleSince by remember { mutableLongStateOf(0L) }
 
-    val analyzers = remember { List(players) { ExerciseAnalyzer.create(exercise) } }
-    val names = remember(players) {
-        if (players == 1) listOf(app.settings.name.ifBlank { "You" }) else listOf("Player 1", "Player 2")
+    val analyzers = remember { List(localCount) { ExerciseAnalyzer.create(exercise, settings, plan.documents[exercise]) } }
+    val names = when {
+        online -> listOf(app.settings.name.ifBlank { T.you }, partner?.name ?: A.partner)
+        players == 1 -> listOf(app.settings.name.ifBlank { T.you })
+        else -> listOf(T.player(1), T.player(2))
+    }
+
+    // ---- family game on two phones: follow the other person's rep counts ----
+    var appliedGood by remember { mutableIntStateOf(0) }
+    var appliedBad by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { app.lastRoomCode = room; app.lastRoomName = null }
+    LaunchedEffect(partner) { partner?.let { app.lastRoomName = it.name } }
+    DisposableEffect(room) {
+        val myUid = app.account?.uid
+        val reg = if (room != null && myUid != null) Rooms.listen(room) { r -> partner = r?.partnerOf(myUid) } else null
+        onDispose {
+            reg?.remove()
+            // leaving the race screen = this person has finished
+            if (room != null && myUid != null) Rooms.finish(room, myUid)
+        }
+    }
+    LaunchedEffect(partner, game) {
+        val g = game ?: return@LaunchedEffect
+        val p = partner ?: return@LaunchedEffect
+        val t = System.currentTimeMillis()
+        while (appliedGood < p.goodReps) { appliedGood++; g.onRep(1, true, T.praise.first(), t) }
+        while (appliedBad < p.badReps) { appliedBad++; g.onRep(1, false, "✗", t) }
+    }
+
+    /** Shares this person's good and bad reps with the other phone (counts only). */
+    fun shareReps() {
+        val g = game ?: return
+        val myUid = app.account?.uid ?: return
+        if (room != null) Rooms.report(room, myUid, g.boats[0].goodReps, g.boats[0].badReps)
     }
 
     // ---- speak the instructions when the screen opens ----
     LaunchedEffect(Unit) {
         delay(600)
-        app.speaker.say(exercise.spokenInstructions() + " When I can see you, we will start.", interrupt = true, allowRepeat = true)
+        app.speaker.say(T.spokenInstructions(exercise) + " " + T.introEnd, interrupt = true, allowRepeat = true)
     }
 
     fun startCountdown() {
@@ -131,8 +183,8 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
         people = found
         // choose the biggest people (closest to the camera), then left-to-right = player 1, 2
         val chosen = found.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }
-            .take(players).sortedBy { it.centerX }
-        val slots = List(players) { i -> chosen.getOrNull(i) }
+            .take(localCount).sortedBy { it.centerX }
+        val slots = List(localCount) { i -> chosen.getOrNull(i) }
         assigned = slots
         val res = slots.mapIndexed { i, p -> analyzers[i].process(p, t) }
         results = res
@@ -155,10 +207,11 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
                         app.speaker.say(ev.message)
                     } else {
                         app.sounds.bad()
-                        app.speaker.say(ev.message, interrupt = true)
+                        app.speaker.say(T.cue(ev.message), interrupt = true)   // tip is in English, translate it
                     }
                 }
-                if (res.any { !it.visible }) app.speaker.say("Move so the camera can see your whole body")
+                if (res.any { !it.visible }) app.speaker.say(T.moveIntoView)
+                if (online && res.any { it.event != null }) shareReps()
             }
             else -> {}
         }
@@ -168,8 +221,9 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
     fun demoRep(player: Int, good: Boolean) {
         val g = game ?: return
         if (phase != Phase.PLAYING) return
-        g.onRep(player, good, if (good) "Great!" else "Keep your shoulders level", System.currentTimeMillis())
+        g.onRep(player, good, if (good) T.praise.first() else "Keep your shoulders level", System.currentTimeMillis())
         if (good) app.sounds.good() else app.sounds.bad()
+        if (online) shareReps()
     }
 
     // ---- countdown 3, 2, 1, Row! ----
@@ -181,8 +235,8 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
                 delay(1000)
             }
             countdown = 0
-            app.speaker.say("Row!", interrupt = true, allowRepeat = true)
-            game = RowingGame(exercise, reps, players, System.currentTimeMillis())
+            app.speaker.say(T.rowSpoken, interrupt = true, allowRepeat = true)
+            game = RowingGame(exercise, reps, boatCount, System.currentTimeMillis(), settings.tempoSec)
             phase = Phase.PLAYING
         }
     }
@@ -202,10 +256,12 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
             g.update(dt, t)
             if (g.pickups.count { it.collected } > collectedBefore) {
                 app.sounds.pickup()
-                app.speaker.say("Yay, you got food for Kaki!", interrupt = true)
+                app.speaker.say(T.gotFoodSpoken, interrupt = true)
             }
             if (g.boats.count { it.finished } > finishedBefore) app.sounds.finish()
             now = t
+            // family game: my race ends when my own boat finishes
+            if (online && g.boats[0].finished) g.stop(t)
             if (g.isOver) phase = Phase.FINISHED
         }
     }
@@ -216,13 +272,13 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
             val g = game ?: return@LaunchedEffect
             val b = g.boats[0]
             val msg = when {
-                players == 2 -> {
+                boatCount == 2 -> {
                     val winner = g.boats.filter { it.finished }.minByOrNull { it.finishedAtMs!! }
-                    if (winner != null) "${names[winner.index]} wins! Well done both of you!" else "Good effort, both of you!"
+                    if (winner != null) T.winner(names[winner.index]) else T.goodEffortBoth
                 }
-                g.beatRival(b) -> "You beat Ah Huat! Amazing!"
-                b.finished -> "You made it to the finish! Well done!"
-                else -> "Good effort! Every rep counts."
+                g.beatRival(b) -> T.beatRivalSpoken
+                b.finished -> T.madeIt
+                else -> T.goodEffortSpoken
             }
             app.speaker.say(msg, interrupt = true, allowRepeat = true)
             // keep animating confetti for a bit
@@ -231,16 +287,23 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
                 withFrameMillis { }
                 now = System.currentTimeMillis()
             }
+            // the partner on another phone keeps their own food, so it isn't added to our bag
+            val p2 = when {
+                online -> g.result(1).copy(food = emptyMap())
+                boatCount == 2 -> g.result(1)
+                else -> null
+            }
             app.onSessionFinished(
-                g.result(0), if (players == 2) g.result(1) else null,
+                g.result(0), p2,
                 analyzers[0].state, analyzers[0].targetAngle,
+                AngleStats(analyzers[0].avgAngle, analyzers[0].minAngle),
             )
         }
     }
 
     fun stopGame() {
         val g = game
-        if (g == null) { app.go(Screen.Pick); return }
+        if (g == null) { app.go(if (app.isPlayer) Screen.Home else Screen.Pick); return }
         g.stop(System.currentTimeMillis())
         phase = Phase.FINISHED
     }
@@ -249,7 +312,7 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
         val g = game ?: return
         if (phase == Phase.PLAYING) {
             pausedAt = System.currentTimeMillis(); phase = Phase.PAUSED
-            app.speaker.say("Paused. Take a rest.", interrupt = true, allowRepeat = true)
+            app.speaker.say(T.pausedSpoken, interrupt = true, allowRepeat = true)
         } else if (phase == Phase.PAUSED) {
             g.shiftTime(System.currentTimeMillis() - pausedAt); phase = Phase.PLAYING
         }
@@ -265,22 +328,31 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
     }
 
     // =================== LAYOUT ===================
-    Row(Modifier.fillMaxSize().background(Color.Black)) {
-        // ---------- LEFT: game ----------
-        Box(Modifier.weight(0.64f).fillMaxHeight()) {
+    // Sideways: river on the left, camera on the right.
+    // Upright: river on top, camera and meters underneath.
+    val portrait = isPortrait()
+
+    @Composable
+    fun GameArea(m: Modifier) {
+        Box(m) {
             val g = game
             if (g != null) {
                 RiverView(g, now, names, Modifier.fillMaxSize())
-                Hud(g, now, names, Modifier.align(Alignment.TopStart).padding(top = 36.dp, start = 12.dp))
-                Timer(g, now, Modifier.align(Alignment.TopEnd).padding(top = 36.dp, end = 12.dp))
+                Hud(g, now, names, if (portrait) 165.dp else 220.dp, Modifier.align(Alignment.TopStart).padding(top = 36.dp, start = 12.dp))
+                // upright the score cards fill the top, so the clock goes to the bottom corner
+                Timer(
+                    g, now,
+                    if (portrait) Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                    else Modifier.align(Alignment.TopEnd).padding(top = 36.dp, end = 12.dp),
+                )
             } else {
                 SetupPanel(exercise, reps, phase, demo, onStart = ::startCountdown)
             }
 
             if (phase == Phase.COUNTDOWN) {
-                BigCenterText(if (countdown > 0) "$countdown" else "Row! 🚣")
+                BigCenterText(if (countdown > 0) "$countdown" else T.rowBig)
             }
-            if (phase == Phase.PAUSED) BigCenterText("Paused ⏸")
+            if (phase == Phase.PAUSED) BigCenterText(T.pausedBig)
 
             // control buttons
             Row(
@@ -288,32 +360,64 @@ fun GameScreen(app: AppState, exercise: ExerciseType, players: Int) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (phase == Phase.PLAYING || phase == Phase.PAUSED) {
-                    BigButton(if (phase == Phase.PAUSED) "▶ Go" else "⏸ Rest", color = MK.Teal) { togglePause() }
+                    BigButton(if (phase == Phase.PAUSED) T.go else T.rest, color = MK.Teal) { togglePause() }
                 }
                 if (phase != Phase.FINISHED) {
-                    BigButton(if (game == null) "✖ Back" else "■ Stop", color = MK.Bad) { stopGame() }
+                    BigButton(if (game == null) T.backX else T.stop, color = MK.Bad) { stopGame() }
                 }
             }
         }
+    }
 
-        // ---------- RIGHT: camera + meters ----------
-        Column(
-            Modifier.weight(0.36f).fillMaxHeight().background(Color(0xFF102027)).padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (demo) {
-                DemoPanel(players, modelState == ModelState.MISSING, hasCamera, phase == Phase.PLAYING, ::demoRep)
-            } else {
-                Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
-                    CameraWithSkeleton(frame, people, assigned, Modifier.fillMaxSize())
-                    if (modelState == ModelState.LOADING) {
-                        Text("Loading AI…", color = Color.White, modifier = Modifier.align(Alignment.Center))
-                    }
-                    BigButton("🔄", Modifier.align(Alignment.TopEnd).padding(6.dp), color = Color(0x88000000)) {
-                        useFront = !useFront
-                    }
+    @Composable
+    fun CameraBox(m: Modifier) {
+        Box(m.clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
+            CameraWithSkeleton(frame, people, assigned, Modifier.fillMaxSize())
+            if (modelState == ModelState.LOADING) {
+                Text(T.loadingAi, color = Color.White, modifier = Modifier.align(Alignment.Center))
+            }
+            BigButton("🔄", Modifier.align(Alignment.TopEnd).padding(6.dp), color = Color(0x88000000)) {
+                useFront = !useFront
+            }
+        }
+    }
+
+    @Composable
+    fun Statuses() {
+        results.forEachIndexed { i, r -> PlayerStatus(i, names[i], r, app.settings.showTracking) }
+    }
+
+    if (portrait) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            GameArea(Modifier.weight(0.58f).fillMaxWidth())
+            Row(
+                Modifier.weight(0.42f).fillMaxWidth().background(Color(0xFF102027)).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (demo) {
+                    DemoPanel(localCount, modelState == ModelState.MISSING, hasCamera, phase == Phase.PLAYING, ::demoRep)
+                } else {
+                    CameraBox(Modifier.weight(1f).fillMaxHeight())
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { Statuses() }
                 }
-                results.forEachIndexed { i, r -> PlayerStatus(i, names[i], r, app.settings.showTracking) }
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxSize().background(Color.Black)) {
+            GameArea(Modifier.weight(0.64f).fillMaxHeight())
+            Column(
+                Modifier.weight(0.36f).fillMaxHeight().background(Color(0xFF102027)).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (demo) {
+                    DemoPanel(localCount, modelState == ModelState.MISSING, hasCamera, phase == Phase.PLAYING, ::demoRep)
+                } else {
+                    CameraBox(Modifier.fillMaxWidth().weight(1f))
+                    Statuses()
+                }
             }
         }
     }
@@ -340,22 +444,22 @@ private fun SetupPanel(exercise: ExerciseType, reps: Int, phase: Phase, demo: Bo
             Modifier.weight(1.2f).fillMaxHeight().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("${exercise.emoji} ${exercise.title}", style = MaterialTheme.typography.headlineMedium, color = MK.TealDark)
-            Text("Goal: $reps good reps", style = MaterialTheme.typography.titleLarge, color = MK.Orange)
-            exercise.steps.forEachIndexed { i, s ->
+            Text("${exercise.emoji} ${T.title(exercise)}", style = MaterialTheme.typography.headlineMedium, color = MK.TealDark)
+            Text(T.goalReps(reps), style = MaterialTheme.typography.titleLarge, color = MK.Orange)
+            T.steps(exercise).forEachIndexed { i, s ->
                 Text("${i + 1}.  $s", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             }
             Text(
-                "⚠️ ${exercise.safetyTip} Stop if you feel pain or dizzy.",
+                "⚠️ ${T.safety(exercise)} ${T.stopIfPain}",
                 style = MaterialTheme.typography.bodyLarge, color = MK.Bad, fontWeight = FontWeight.Bold,
                 modifier = Modifier.fillMaxWidth().background(Color(0xFFFFEBEE), RoundedCornerShape(20.dp)).padding(14.dp),
             )
             if (phase == Phase.SETUP) {
                 Text(
-                    if (demo) "Demo mode: press Start." else "Step back so the camera can see you. I'll start by myself!",
+                    if (demo) T.demoPressStart else T.stepBack,
                     style = MaterialTheme.typography.titleMedium, color = MK.TealDark,
                 )
-                BigButton("▶  Start now", Modifier.fillMaxWidth(), color = MK.Orange, onClick = onStart)
+                BigButton(T.startNow, Modifier.fillMaxWidth(), color = MK.Orange, onClick = onStart)
             }
             Spacer(Modifier.height(110.dp))   // room for the Back button in the corner
         }
@@ -379,7 +483,7 @@ private fun Timer(g: RowingGame, nowMs: Long, modifier: Modifier) {
  * card. Without it, Compose sees the same game object and skips the redraw, so the numbers freeze.
  */
 @Composable
-private fun Hud(g: RowingGame, nowMs: Long, names: List<String>, modifier: Modifier) {
+private fun Hud(g: RowingGame, nowMs: Long, names: List<String>, cardWidth: Dp, modifier: Modifier) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         g.boats.forEachIndexed { i, b ->
             // flash green for a moment after a good rep, red after a rep to fix
@@ -389,15 +493,15 @@ private fun Hud(g: RowingGame, nowMs: Long, names: List<String>, modifier: Modif
                 else -> Color(0xE6FFFFFF)
             }
             Column(
-                Modifier.background(bg, RoundedCornerShape(20.dp)).padding(14.dp).width(220.dp),
+                Modifier.background(bg, RoundedCornerShape(20.dp)).padding(14.dp).width(cardWidth),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(names[i], style = MaterialTheme.typography.titleMedium, color = PlayerColors[i])
                 Text("✅ ${b.goodReps}    ❌ ${b.badReps}", style = MaterialTheme.typography.titleLarge)
                 val left = (g.raceLength - b.distance).toInt().coerceAtLeast(0)
-                Text(if (b.finished) "🏁 Finished!" else "$left m to go", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                if (b.combo >= 2) Text("🔥 Combo x${b.combo}", style = MaterialTheme.typography.bodyLarge, color = MK.Orange, fontWeight = FontWeight.Bold)
-                Text("Rhythm", style = MaterialTheme.typography.bodyMedium, color = Color.DarkGray)
+                Text(if (b.finished) T.finished else T.metresToGo(left), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                if (b.combo >= 2) Text(T.combo(b.combo), style = MaterialTheme.typography.bodyLarge, color = MK.Orange, fontWeight = FontWeight.Bold)
+                Text(T.rhythm, style = MaterialTheme.typography.bodyMedium, color = Color.DarkGray)
                 LinearProgressIndicator(
                     progress = { b.rhythm },
                     modifier = Modifier.fillMaxWidth().height(20.dp),
@@ -458,14 +562,14 @@ private fun PlayerStatus(i: Int, name: String, r: FrameResult?, showNumbers: Boo
             Spacer(Modifier.width(8.dp))
             Text(
                 when {
-                    r == null -> "Looking for you…"
-                    r.visible -> "I can see you ✓"
-                    else -> "Can't see you"
+                    r == null -> T.lookingForYou
+                    r.visible -> T.canSeeYou
+                    else -> T.cantSeeYou
                 },
                 color = if (r?.visible == true) Color(0xFF81C784) else Color(0xFFFFB74D), fontSize = 24.sp, fontWeight = FontWeight.Bold,
             )
         }
-        Text("How far you moved", color = Color.LightGray, fontSize = 20.sp)
+        Text(T.howFar, color = Color.LightGray, fontSize = 20.sp)
         LinearProgressIndicator(
             progress = { r?.progress ?: 0f },
             modifier = Modifier.fillMaxWidth().height(24.dp),
@@ -484,17 +588,17 @@ private fun DemoPanel(players: Int, modelMissing: Boolean, hasCamera: Boolean, p
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             when {
-                !hasCamera -> "No camera permission. Demo mode."
-                modelMissing -> "AI model file missing (assets/pose.tflite). Demo mode."
-                else -> "Demo mode (turn off in Settings)"
+                !hasCamera -> T.noCamera
+                modelMissing -> T.modelMissing
+                else -> T.demoMode
             },
             color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
         )
         for (i in 0 until players) {
-            Text("Player ${i + 1}", color = PlayerColors[i], fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            Text(T.player(i + 1), color = PlayerColors[i], fontWeight = FontWeight.Bold, fontSize = 24.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BigButton("✓ Good", Modifier.weight(1f), color = MK.Good, enabled = playing) { onRep(i, true) }
-                BigButton("✗ Bad", Modifier.weight(1f), color = MK.Bad, enabled = playing) { onRep(i, false) }
+                BigButton(T.good, Modifier.weight(1f), color = MK.Good, enabled = playing) { onRep(i, true) }
+                BigButton(T.bad, Modifier.weight(1f), color = MK.Bad, enabled = playing) { onRep(i, false) }
             }
         }
         Box(Modifier.fillMaxWidth().aspectRatio(1.4f))

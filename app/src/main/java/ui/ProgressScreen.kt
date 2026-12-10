@@ -25,44 +25,48 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.movekaki.posecam.AppState
+import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.Screen
 import com.movekaki.posecam.data.SessionResult
+import com.movekaki.posecam.i18n.Language
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 @Composable
 fun ProgressScreen(app: AppState) {
     val sessions = app.sessions.sortedByDescending { it.timestamp }
-    val fmt = remember { SimpleDateFormat("EEE d MMM, h:mm a", Locale.getDefault()) }
+    val lang = Language.current
+    // dates in the chosen language, e.g. "Thu 10 Dec" / "Kha 10 Dis" / "周四 12月10日"
+    val fmt = remember(lang) { SimpleDateFormat("EEE d MMM, h:mm a", lang.locale) }
 
     Column(Modifier.fillMaxSize().background(MK.Cream)) {
-        TopBar("My Progress", onBack = { app.go(Screen.Home) })
-        Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TopBar(T.progressTitle, onBack = { app.go(Screen.Home) })
+        TwoPane(Modifier.fillMaxSize().padding(16.dp), first = { half ->
+            Column(half, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MKCard(Modifier.fillMaxWidth()) {
                     Column {
-                        Text("🔥 Streak: ${app.streak} days", style = MaterialTheme.typography.titleLarge)
-                        Text("🏋️ Sessions: ${sessions.size}", style = MaterialTheme.typography.titleMedium)
-                        Text("✅ Good reps: ${sessions.sumOf { it.goodReps }}", style = MaterialTheme.typography.titleMedium)
+                        Text(T.streakDays(app.streak), style = MaterialTheme.typography.titleLarge)
+                        Text(T.sessions(sessions.size), style = MaterialTheme.typography.titleMedium)
+                        Text(T.goodRepsN(sessions.sumOf { it.goodReps }), style = MaterialTheme.typography.titleMedium)
                         val avg = if (sessions.isEmpty()) 0 else (sessions.map { it.accuracy }.average() * 100).toInt()
-                        Text("🎯 Average form: $avg%", style = MaterialTheme.typography.titleMedium)
+                        Text(T.averageForm(avg), style = MaterialTheme.typography.titleMedium)
                     }
                 }
                 MKCard(Modifier.fillMaxWidth().weight(1f)) {
                     Column {
-                        Text("Good reps (last 10 times)", style = MaterialTheme.typography.titleMedium)
+                        Text(T.chartTitle, style = MaterialTheme.typography.titleMedium)
                         RepsChart(sessions.take(10).reversed(), Modifier.fillMaxSize().padding(top = 8.dp))
                     }
                 }
             }
-            LazyColumn(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        }, second = { half ->
+            LazyColumn(half, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (sessions.isEmpty()) item {
-                    Text("No sessions yet. Let's start rowing! 🚣", style = MaterialTheme.typography.titleMedium)
+                    Text(T.noSessions, style = MaterialTheme.typography.titleMedium)
                 }
                 items(sessions) { s -> SessionRow(s, fmt.format(Date(s.timestamp))) }
             }
-        }
+        })
     }
 }
 
@@ -70,10 +74,10 @@ fun ProgressScreen(app: AppState) {
 private fun SessionRow(s: SessionResult, date: String) {
     MKCard(Modifier.fillMaxWidth()) {
         Column {
-            Text("${s.exercise.emoji} ${s.exercise.title}   ${"⭐".repeat(s.stars)}", style = MaterialTheme.typography.titleMedium)
+            Text("${s.exercise.emoji} ${T.title(s.exercise)}   ${"⭐".repeat(s.stars)}", style = MaterialTheme.typography.titleMedium)
             Text(date, style = MaterialTheme.typography.bodyLarge, color = Color.DarkGray)
             Text(
-                "✅ ${s.goodReps} of ${s.totalReps} good   🎯 ${(s.accuracy * 100).toInt()}% form",
+                T.sessionLine(s.goodReps, s.totalReps, (s.accuracy * 100).toInt()),
                 style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
             )
         }

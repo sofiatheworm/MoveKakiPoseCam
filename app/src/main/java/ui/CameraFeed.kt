@@ -11,8 +11,11 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -24,6 +27,7 @@ import java.util.concurrent.Executors
  * Opens the camera with CameraX and runs YOLO11-Pose on every frame (on a background thread).
  * Doesn't draw anything itself: it hands each upright frame + the people found to onFrame.
  * Front camera frames are mirrored so the patient sees themselves like a mirror.
+ * When the phone is turned (upright or sideways), the frames are turned to match.
  */
 @Composable
 fun CameraBinder(
@@ -35,6 +39,13 @@ fun CameraBinder(
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnFrame by rememberUpdatedState(onFrame)
     val latestOnModel by rememberUpdatedState(onModelLoaded)
+
+    // which way up the screen is now; changes when the phone is turned
+    val orientation = LocalConfiguration.current.orientation
+    val rotation = remember(orientation) { ContextCompat.getDisplayOrDefault(context).rotation }
+    val analysisNow = remember { arrayOfNulls<ImageAnalysis>(1) }
+    // tell the camera, so the frames we get stay upright (no restart needed)
+    SideEffect { analysisNow[0]?.targetRotation = rotation }
 
     DisposableEffect(useFront, lifecycleOwner) {
         val worker = Executors.newSingleThreadExecutor()
@@ -58,7 +69,9 @@ fun CameraBinder(
             )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .setTargetRotation(rotation)
             .build()
+        analysisNow[0] = analysis
 
         analysis.setAnalyzer(worker) { image ->
             try {
@@ -91,6 +104,7 @@ fun CameraBinder(
         }, main)
 
         onDispose {
+            analysisNow[0] = null
             provider?.unbindAll()
             analysis.clearAnalyzer()
             // close the model on the worker thread AFTER any frame still being processed

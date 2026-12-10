@@ -1,6 +1,7 @@
 package com.movekaki.posecam.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -25,11 +28,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.movekaki.posecam.AppState
 import com.movekaki.posecam.Screen
 import com.movekaki.posecam.SessionRepository
+import com.movekaki.posecam.i18n.A
+import com.movekaki.posecam.i18n.Lang
+import com.movekaki.posecam.i18n.Language
+import com.movekaki.posecam.i18n.T
 
 @Composable
 fun SettingsScreen(app: AppState) {
@@ -37,32 +46,76 @@ fun SettingsScreen(app: AppState) {
     fun save(new: com.movekaki.posecam.data.Settings) { s = new; app.updateSettings(new) }
 
     Column(Modifier.fillMaxSize().background(MK.Cream)) {
-        TopBar("Settings", onBack = { app.go(Screen.Home) })
-        Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        TopBar(T.settingsTitle, onBack = { app.go(Screen.Home) })
+        TwoPane(Modifier.fillMaxSize().padding(16.dp), firstShare = 0.65f, first = { half ->
             Column(
-                Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                half.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                LanguagePicker(app)
                 OutlinedTextField(
                     value = s.name, onValueChange = { save(s.copy(name = it)) },
-                    label = { Text("Your name", fontSize = 22.sp) }, singleLine = true,
+                    label = { Text(T.yourName, fontSize = 22.sp) }, singleLine = true,
                     textStyle = TextStyle(fontSize = 30.sp), modifier = Modifier.fillMaxWidth(),
                 )
-                MKCard(Modifier.fillMaxWidth(), color = Color(0xFFE8F5E9)) {
-                    Text(
-                        "☁️ Results are saved to Firebase as patient \"${SessionRepository.PATIENT_ID}\". Your physio can see them.",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                // who is logged in; patients also see where results are saved
+                app.account?.let { a ->
+                    MKCard(Modifier.fillMaxWidth(), color = Color(0xFFE8F5E9)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(A.signedInAs(a.displayName, a.username, A.type(a.type)), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (a.isPlayer) A.notSavedPlayer else T.savedAs(SessionRepository.PATIENT_ID),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
                 }
-                BigOutlineButton("🔄 Get my exercise plan", Modifier.fillMaxWidth()) { app.refreshPlan() }
+                if (!app.isPlayer) BigOutlineButton(T.getPlan, Modifier.fillMaxWidth()) { app.refreshPlan() }
+                BigOutlineButton(A.logOut, Modifier.fillMaxWidth()) { app.logOut() }
             }
+        }, second = { half ->
             Column(
-                Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                half.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ToggleRow("🔊 Voice guidance", s.voiceOn) { save(s.copy(voiceOn = it)) }
-                ToggleRow("🧪 Demo mode (tap buttons, no camera)", s.demoMode) { save(s.copy(demoMode = it)) }
-                ToggleRow("🔢 Show tracking numbers (for tuning)", s.showTracking) { save(s.copy(showTracking = it)) }
+                ToggleRow(T.voiceGuidance, s.voiceOn) { save(s.copy(voiceOn = it)) }
+                ToggleRow(T.demoToggle, s.demoMode) { save(s.copy(demoMode = it)) }
+                ToggleRow(T.trackingToggle, s.showTracking) { save(s.copy(showTracking = it)) }
+            }
+        })
+    }
+}
+
+/** Four big buttons, each language written in its own script so everyone can find theirs. */
+@Composable
+private fun LanguagePicker(app: AppState) {
+    val current = Language.current
+    MKCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(T.language, style = MaterialTheme.typography.titleLarge, color = MK.TealDark)
+            Lang.entries.chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    pair.forEach { lang ->
+                        val selected = lang == current
+                        Text(
+                            (if (selected) "✓ " else "") + lang.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            color = if (selected) Color.White else MK.TealDark,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 72.dp)
+                                .background(if (selected) MK.Teal else Color.White, RoundedCornerShape(20.dp))
+                                .border(4.dp, MK.Teal, RoundedCornerShape(20.dp))
+                                .clickable { app.setLanguage(lang) }
+                                .padding(horizontal = 12.dp, vertical = 18.dp),
+                        )
+                    }
+                }
+            }
+            if (app.speaker.voiceMissing) {
+                Text(T.voiceMissing, style = MaterialTheme.typography.bodyLarge, color = MK.Bad)
             }
         }
     }

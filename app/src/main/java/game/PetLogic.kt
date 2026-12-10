@@ -2,6 +2,7 @@ package com.movekaki.posecam.game
 
 import com.movekaki.posecam.data.FoodType
 import com.movekaki.posecam.data.PetState
+import com.movekaki.posecam.i18n.T
 
 enum class PetMood(val label: String) {
     VERY_HAPPY("So happy!"),
@@ -60,13 +61,13 @@ object PetLogic {
     fun speech(pet: PetState, exercisedToday: Boolean, hasFood: Boolean): String {
         val m = mood(pet)
         return when {
-            m == PetMood.HUNGRY && hasFood -> "I'm hungry... can I have some food? 🥺"
-            m == PetMood.HUNGRY -> "I'm hungry! Let's exercise so we can get food!"
-            !exercisedToday -> "Let's go rowing today! 🚣"
-            m == PetMood.SAD -> "I missed you! Play with me?"
-            m == PetMood.VERY_HAPPY -> "You're the best kaki! 💖"
-            hasFood -> "Yum, is that food for me?"
-            else -> "Great job today! See you tomorrow!"
+            m == PetMood.HUNGRY && hasFood -> T.petHungryHasFood
+            m == PetMood.HUNGRY -> T.petHungry
+            !exercisedToday -> T.petLetsRow
+            m == PetMood.SAD -> T.petMissedYou
+            m == PetMood.VERY_HAPPY -> T.petBestKaki
+            hasFood -> T.petYumFood
+            else -> T.petGreatJob
         }
     }
 

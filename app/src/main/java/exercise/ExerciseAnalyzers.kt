@@ -3,7 +3,10 @@ package com.movekaki.posecam.exercise
 import com.movekaki.posecam.KneeExtensionCounter
 import com.movekaki.posecam.RehabState
 import com.movekaki.posecam.ShoulderRaiseCounter
+import com.movekaki.posecam.data.Exercise
+import com.movekaki.posecam.data.ExerciseSettings
 import com.movekaki.posecam.data.ExerciseType
+import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.pose.KP
 import com.movekaki.posecam.pose.Person
 import com.movekaki.posecam.Keypoint as CounterKeypoint
@@ -21,8 +24,8 @@ data class FrameResult(
     val debug: String,        // numbers for tuning (Settings > Show tracking numbers)
 )
 
-private val PRAISE = listOf("Great!", "Well done!", "Shiok!", "Steady!", "Nice one!", "Power lah!", "Very good!")
-private fun praise() = PRAISE.random()
+/** Praise in the chosen language (see i18n/Strings.kt). */
+private fun praise() = T.praise.random()
 
 /**
  * Connects the rowing game to our rep counters (ShoulderRaiseCounter, KneeExtensionCounter).
@@ -30,19 +33,35 @@ private fun praise() = PRAISE.random()
  * Every frame, the person from the game's pose detector is passed to our counter. When the
  * counter counts a new rep, the game gets a RepEvent:
  *  - good rep (paddle stroke) if that rep's form accuracy is at least GOOD_REP_ACCURACY
- *  - bad rep (boat wobbles) otherwise, with the tip to fix it
+ *  - bad rep (boat wobbles) otherwise, with the tip to fix it. The tip stays in English
+ *    (it is also saved to the database); the screen translates it with T.cue().
+ *
+ * The live cue on screen is translated here with T.cue().
  *
  * The counter's state at the end (accuracy of every rep, highest angle) is what gets saved
  * to Firestore with the session score out of 100.
+ *
+ * The angles and hold time come from the database (exercises/{id}.detection, plus this
+ * patient's override in the assignment), see ExerciseSettings.
+ *
+ * Exercises the physio made on the website (not our two) use GeneralAnalyzer, which follows
+ * the exercise's detection rules from the database.
  */
 abstract class ExerciseAnalyzer {
     companion object {
         /** TUNE: a rep with at least this form accuracy (0..100) counts as a good stroke. */
         const val GOOD_REP_ACCURACY = 70
 
-        fun create(type: ExerciseType): ExerciseAnalyzer = when (type) {
-            ExerciseType.SHOULDER_RAISE -> ShoulderRaiseAnalyzer()
-            ExerciseType.KNEE_EXTENSION -> KneeExtensionAnalyzer()
+        /** [document] is the exercise from the database; needed for exercises that aren't built in. */
+        fun create(
+            type: ExerciseType,
+            settings: ExerciseSettings = ExerciseSettings.builtIn(type),
+            document: Exercise? = null,
+        ): ExerciseAnalyzer = when {
+            type == ExerciseType.SHOULDER_RAISE -> ShoulderRaiseAnalyzer(settings)
+            type == ExerciseType.KNEE_EXTENSION -> KneeExtensionAnalyzer(settings)
+            document != null && document.playable -> GeneralAnalyzer(document, settings)
+            else -> error("No rep counter for ${type.dbId}: the exercise has no usable detection rules")
         }
     }
 
@@ -68,30 +87,50 @@ abstract class ExerciseAnalyzer {
     /** The tip to show when a rep had poor form. */
     protected abstract val badFormTip: String
 
+    /** The tip for the rep that just finished. GeneralAnalyzer picks one per rep. */
+    protected open fun lastRepTip(): String = badFormTip
+
+    /**
+     * Range shown in the score (0..100), or null to use maxAngle / targetAngle.
+     * GeneralAnalyzer sets it, because some exercises bend a joint (the angle goes down).
+     */
+    open val rangePercent: Int? get() = null
+
+    // joint angle every frame the person was seen, for avgAngle / minAngle in the session
+    private var angleSum = 0.0
+    private var angleCount = 0
+    private var minAngleSeen = Int.MAX_VALUE
+    val avgAngle: Double get() = if (angleCount == 0) 0.0 else angleSum / angleCount
+    val minAngle: Int get() = if (angleCount == 0) 0 else minAngleSeen
+
     fun process(person: Person?, nowMs: Long): FrameResult {
         if (person == null || !canSee(person)) {
             // short gaps (model blinks) are ok, only complain after 0.8 s
             val hidden = nowMs - lastSeenMs > 800
             return FrameResult(
                 visible = !hidden, event = null,
-                cue = if (hidden) "Move so the camera can see you" else state.formMessage,
+                cue = T.cue(if (hidden) "Move so the camera can see you" else state.formMessage),
                 progress = state.liveAccuracy / 100f, debug = "not visible",
             )
         }
         lastSeenMs = nowMs
         val st = countFrame(toCounterPerson(person), nowMs)
         state = st
+        if (st.angle > 0) {
+            angleSum += st.angle; angleCount++
+            minAngleSeen = minOf(minAngleSeen, st.angle)
+        }
 
         var event: RepEvent? = null
         if (st.reps > lastReps) {
             lastReps = st.reps
             val acc = st.lastRepAccuracy ?: 100
-            event = if (acc >= GOOD_REP_ACCURACY) RepEvent(true, praise()) else RepEvent(false, badFormTip)
+            event = if (acc >= GOOD_REP_ACCURACY) RepEvent(true, praise()) else RepEvent(false, lastRepTip())
         }
         return FrameResult(
             visible = true,
             event = event,
-            cue = st.formMessage,
+            cue = T.cue(st.formMessage),
             progress = (st.liveAccuracy / 100f).coerceIn(0f, 1f),
             debug = "angle ${st.angle}°  max ${st.maxAngle}°  ${st.stage}  last rep ${st.lastRepAccuracy ?: "-"}%",
         )
@@ -115,8 +154,12 @@ abstract class ExerciseAnalyzer {
 }
 
 /** Shoulder raise, facing the phone. Uses ShoulderRaiseCounter (hip-shoulder-elbow angle). */
-class ShoulderRaiseAnalyzer : ExerciseAnalyzer() {
-    private val counter = ShoulderRaiseCounter().also { it.targetReps = counterTargetReps }
+class ShoulderRaiseAnalyzer(s: ExerciseSettings) : ExerciseAnalyzer() {
+    private val counter = ShoulderRaiseCounter(
+        restAngle = s.restAngle,
+        targetAngle = s.targetAngle,
+        holdMillis = s.holdMillis,
+    ).also { it.targetReps = counterTargetReps }
     override val targetAngle get() = counter.targetAngle
     override val badFormTip = "Keep your shoulders level"
 
@@ -128,8 +171,13 @@ class ShoulderRaiseAnalyzer : ExerciseAnalyzer() {
 }
 
 /** Seated knee extension, side-on to the phone. Uses KneeExtensionCounter (hip-knee-ankle angle). */
-class KneeExtensionAnalyzer : ExerciseAnalyzer() {
-    private val counter = KneeExtensionCounter().also { it.targetReps = counterTargetReps }
+class KneeExtensionAnalyzer(s: ExerciseSettings) : ExerciseAnalyzer() {
+    private val counter = KneeExtensionCounter(
+        restAngle = s.restAngle,
+        targetAngle = s.targetAngle,
+        holdMillis = s.holdMillis,
+        maxLeanDegrees = s.maxLeanDegrees,
+    ).also { it.targetReps = counterTargetReps }
     override val targetAngle get() = counter.targetAngle
     override val badFormTip = "Sit up straight"
 

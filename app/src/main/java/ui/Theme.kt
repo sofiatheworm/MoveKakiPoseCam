@@ -31,19 +31,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.movekaki.posecam.i18n.T
 
-// Colours: high contrast, warm and friendly
+// Colours: calm and muted, but still dark enough to read easily.
+// Every button colour keeps white text readable (large-text contrast).
 object MK {
-    val Teal = Color(0xFF0E7C86)
-    val TealDark = Color(0xFF075A61)
-    val Water = Color(0xFF4FC3D9)
-    val WaterDeep = Color(0xFF2196B6)
-    val Orange = Color(0xFFFF8F00)
-    val Cream = Color(0xFFFFF8EC)
-    val Good = Color(0xFF2E7D32)
-    val Bad = Color(0xFFC62828)
-    val Ink = Color(0xFF1B1B1B)
+    val Teal = Color(0xFF3F7A7C)      // sage teal: main buttons
+    val TealDark = Color(0xFF2D5759)  // titles and headings
+    val Water = Color(0xFF9CC6CF)
+    val WaterDeep = Color(0xFF6A9FAD)
+    val Orange = Color(0xFFBF6F42)    // soft terracotta: main action
+    val Cream = Color(0xFFF6F2EA)     // page background
+    val Good = Color(0xFF4F7F56)
+    val Bad = Color(0xFFA94B48)
+    val Ink = Color(0xFF2E2E2E)
     val Soft = Color(0xFFFFFFFF)
+    val Card = Color(0xFFFFFDF9)      // warm white for cards
+    val Line = Color(0xFFDCD5C9)      // thin borders
+    val Mist = Color(0xFFE6EFEF)      // light teal tint (speech bubble)
 }
 
 /**
@@ -68,9 +73,20 @@ fun MoveKakiTheme(content: @Composable () -> Unit) {
         colorScheme = lightColorScheme(
             primary = MK.Teal,
             onPrimary = Color.White,
+            primaryContainer = MK.Mist,
+            onPrimaryContainer = MK.TealDark,
             secondary = MK.Orange,
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFFF3E3D7),
+            onSecondaryContainer = Color(0xFF5A3420),
+            tertiary = MK.Good,
             background = MK.Cream,
-            surface = Color.White,
+            surface = MK.Card,
+            surfaceVariant = Color(0xFFEDE8DF),
+            onSurfaceVariant = Color(0xFF55524C),
+            surfaceTint = Color.Transparent,
+            outline = MK.Line,
+            error = MK.Bad,
             onBackground = MK.Ink,
             onSurface = MK.Ink,
         ),
@@ -106,8 +122,8 @@ fun BigOutlineButton(text: String, modifier: Modifier = Modifier, onClick: () ->
         onClick = onClick,
         modifier = modifier.heightIn(min = 80.dp),
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(4.dp, MK.Teal),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White),
+        border = BorderStroke(3.dp, MK.Teal.copy(alpha = 0.7f)),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = MK.Card),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge, color = MK.TealDark, textAlign = TextAlign.Center)
@@ -115,12 +131,12 @@ fun BigOutlineButton(text: String, modifier: Modifier = Modifier, onClick: () ->
 }
 
 @Composable
-fun MKCard(modifier: Modifier = Modifier, color: Color = Color.White, content: @Composable () -> Unit) {
+fun MKCard(modifier: Modifier = Modifier, color: Color = MK.Card, content: @Composable () -> Unit) {
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = color),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Box(Modifier.padding(20.dp)) { content() }
     }
@@ -139,7 +155,7 @@ fun StatBar(label: String, value: Float, color: Color, modifier: Modifier = Modi
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(24.dp),
             strokeCap = StrokeCap.Round,
             color = color,
-            trackColor = color.copy(alpha = 0.2f),
+            trackColor = color.copy(alpha = 0.15f),
         )
     }
 }
@@ -152,7 +168,7 @@ fun TopBar(title: String, onBack: (() -> Unit)?) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        if (onBack != null) BigOutlineButton("← Back", onClick = onBack)
+        if (onBack != null) BigOutlineButton(T.back, onClick = onBack)
         Text(title, style = MaterialTheme.typography.headlineMedium, color = MK.TealDark)
     }
 }

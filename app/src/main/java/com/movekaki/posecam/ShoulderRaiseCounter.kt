@@ -24,6 +24,11 @@ data class RehabState(
     val maxAngle: Int = 0,
     /** Wall-clock time (System.currentTimeMillis) when the first rep started, or null before that. */
     val startedAtMillis: Long? = null,
+    /**
+     * Range of motion 0..100 for the score, if the counter works it out itself (GeneralAnalyzer,
+     * because some exercises bend a joint so the angle goes down). Null = maxAngle / target angle.
+     */
+    val rangePercent: Int? = null,
 )
 
 /** The three parts of a session score, each 0..100, and the weighted total. */
@@ -34,13 +39,15 @@ data class SessionScore(val form: Int, val reps: Int, val range: Int, val total:
  * - form  = average rep accuracy (0..100)
  * - reps  = reps done / target reps, capped at 100%
  * - range = highest arm angle / target angle, capped at 100%
+ *           (or rangePercent, for exercises checked by GeneralAnalyzer)
  * The website should use this same formula if it ever needs to recalculate a score.
  */
 fun sessionScore(state: RehabState, targetAngle: Float): SessionScore {
     val form = state.averageAccuracy ?: 0
     val reps = if (state.targetReps <= 0) 0
     else (100 * state.reps / state.targetReps).coerceIn(0, 100)
-    val range = (100 * state.maxAngle / targetAngle).toInt().coerceIn(0, 100)
+    val range = state.rangePercent?.coerceIn(0, 100)
+        ?: if (targetAngle <= 0f) 0 else (100 * state.maxAngle / targetAngle).toInt().coerceIn(0, 100)
     val total = Math.round(0.5 * form + 0.3 * reps + 0.2 * range).toInt()
     return SessionScore(form, reps, range, total)
 }

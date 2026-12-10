@@ -3,6 +3,7 @@ package com.movekaki.posecam.game
 import com.movekaki.posecam.data.ExerciseType
 import com.movekaki.posecam.data.FoodType
 import com.movekaki.posecam.data.SessionResult
+import com.movekaki.posecam.i18n.T
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -22,6 +23,8 @@ class RowingGame(
     val targetReps: Int,
     val players: Int,
     startTimeMs: Long,
+    /** Seconds one rep should take, from the database (detection.tempoSeconds). */
+    private val tempoSec: Float = exercise.tempoSec,
 ) {
     var startTimeMs = startTimeMs
         private set
@@ -42,9 +45,9 @@ class RowingGame(
 
     val raceLength = targetReps * METERS_PER_REP
     val hasRival = players == 1
-    val rivalName = "Ah Huat"
-    private val rivalSpeed = raceLength / (targetReps * exercise.tempoSec * RIVAL_SLOWNESS)
-    val timeLimitSec = targetReps * exercise.tempoSec * 3f + 30f
+    val rivalName get() = T.rivalName
+    private val rivalSpeed = raceLength / (targetReps * tempoSec * RIVAL_SLOWNESS)
+    val timeLimitSec = targetReps * tempoSec * 3f + 30f
 
     var rivalDistance = 0f
         private set
@@ -118,10 +121,10 @@ class RowingGame(
             b.lastStrokeMs = nowMs
 
             val text = when {
-                b.combo >= 3 && b.combo % PICKUP_EVERY_COMBO == 0 -> "Combo x${b.combo}! 🔥"
-                offBeat -> "Keep a steady pace! +${stroke.toInt()}m"
-                r >= 0.85f && b.intervals.size >= 2 -> "Perfect rhythm! +${stroke.toInt()}m"
-                else -> "$message +${stroke.toInt()}m"
+                b.combo >= 3 && b.combo % PICKUP_EVERY_COMBO == 0 -> T.comboPopup(b.combo)
+                offBeat -> T.steadyPace(stroke.toInt())
+                r >= 0.85f && b.intervals.size >= 2 -> T.perfectRhythm(stroke.toInt())
+                else -> T.plusMetres(message, stroke.toInt())
             }
             popups += Popup(text, PopupKind.GOOD, player, nowMs)
 
@@ -139,8 +142,8 @@ class RowingGame(
             b.combo = 0
             b.target = (b.target - BAD_REP_SLIP).coerceAtLeast(0f)
             b.lastWobbleMs = nowMs
-            b.mistakes[message] = (b.mistakes[message] ?: 0) + 1
-            popups += Popup(message, PopupKind.BAD, player, nowMs)
+            b.mistakes[message] = (b.mistakes[message] ?: 0) + 1   // English, saved to the database
+            popups += Popup(T.cue(message), PopupKind.BAD, player, nowMs)
         }
         b.lastRepMs = nowMs
     }
@@ -159,12 +162,12 @@ class RowingGame(
             val lastMove = if (b.lastRepMs > 0) b.lastRepMs else startTimeMs
             val idle = (nowMs - lastMove) / 1000f
             // don't punish if the camera can't see them (they may be adjusting)
-            b.drifting = b.visible && idle > exercise.tempoSec * IDLE_FACTOR
+            b.drifting = b.visible && idle > tempoSec * IDLE_FACTOR
             if (b.drifting) {
                 b.target = (b.target - CURRENT_SPEED * dt).coerceAtLeast(0f)
                 if (b.combo > 0) {
                     b.combo = 0
-                    popups += Popup("The current is pulling you back!", PopupKind.INFO, b.index, nowMs)
+                    popups += Popup(T.currentPulling, PopupKind.INFO, b.index, nowMs)
                 }
             }
             // smooth glide towards target
@@ -174,13 +177,13 @@ class RowingGame(
                 if (!p.collected && p.player == b.index && b.distance >= p.atMeters) {
                     p.collected = true
                     b.food[p.food] = (b.food[p.food] ?: 0) + 1
-                    popups += Popup("Got ${p.food.emoji} ${p.food.title}!", PopupKind.FOOD, b.index, nowMs)
+                    popups += Popup(T.gotFood(p.food.emoji, T.food(p.food)), PopupKind.FOOD, b.index, nowMs)
                 }
             }
             if (b.distance >= raceLength) {
                 b.distance = raceLength
                 b.finishedAtMs = nowMs
-                popups += Popup("Finish! 🏁", PopupKind.INFO, b.index, nowMs)
+                popups += Popup(T.finishPopup, PopupKind.INFO, b.index, nowMs)
             }
         }
 

@@ -19,11 +19,14 @@ import java.util.Date
  *   patients/{patientId}/sessions/{sessionId} one document per set (see save() for the fields)
  *   patients/{patientId}/dailySummary/{date}  totals per day, for frequency and trends
  *
- * For now every phone saves under one fixed test patient. When sign-in is added,
- * replace PATIENT_ID with the signed-in patient's ID.
+ * PATIENT_ID is the signed-in patient's id (AppState sets it after log in). Before anyone
+ * logs in, it is the test patient.
  */
 object SessionRepository {
-    const val PATIENT_ID = "test_patient"
+    const val TEST_PATIENT_ID = "test_patient"
+
+    /** The patient whose results are saved. Set by AppState when a patient logs in. */
+    @Volatile var PATIENT_ID: String = TEST_PATIENT_ID
     private const val TAG = "SessionRepository"
 
     /**
@@ -65,10 +68,11 @@ object SessionRepository {
         val now = System.currentTimeMillis()
 
         // Make sure the patient document exists, so the website can list patients.
-        patientRef.set(mapOf("name" to "Test Patient"), SetOptions.merge())
+        patientRef.set(mapOf("lastActive" to now), SetOptions.merge())
 
         val session = hashMapOf<String, Any?>(
             "exercise" to exercise.dbId,
+            "exerciseId" to exercise.dbId,   // same as "exercise", matches assignments.exerciseId
             "assignmentId" to assignmentId,
             "startedAt" to Timestamp(Date(state.startedAtMillis ?: now)),
             "endedAt" to Timestamp(Date(now)),

@@ -2,6 +2,7 @@ package com.movekaki.posecam.data
 
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import com.movekaki.posecam.RehabState
@@ -14,7 +15,8 @@ import com.movekaki.posecam.SessionRepository
  *    session score out of 100, using SessionRepository (same format as before), plus a
  *    "game" map with the race details. Also updates dailySummary.
  *  - updatePatient: stores Kaki the otter and the streak on patients/{id}.
- *  - fetchPlan: reads the physio's assignments (target reps, active) and physioNote.
+ *  - listenToPlan: follows the physio's assignments and exercises live (reps, angles,
+ *    hold time, this patient's angle override) and physioNote.
  *
  * Firebase is set up by google-services.json in the app folder.
  * For now the patient is always SessionRepository.PATIENT_ID ("test_patient").
@@ -39,6 +41,8 @@ class CloudSync {
         targetAngle: Float,
         targetReps: Int,
         assignmentId: String?,
+        angles: AngleStats = AngleStats(),
+        pointsPerRep: Int = 10,
         onDone: (sessionScore: Int?, todayAverage: Int?, error: String?) -> Unit = { _, _, _ -> },
     ) {
         val state = rehab.copy(
@@ -60,9 +64,22 @@ class CloudSync {
             "food" to s.food.mapKeys { it.key.name },
             "mistakes" to s.mistakes,
         )
+        // Also saved in the shape the website team asked for (same numbers, their field names).
+        val summary = mapOf(
+            "totalReps" to s.totalReps,
+            "correctReps" to s.goodReps,
+            "accuracy" to (if (s.totalReps == 0) 0 else s.goodReps * 100 / s.totalReps),   // 0..100
+            "durationSec" to s.durationSec,
+            "avgAngle" to Math.round(angles.avg * 10) / 10.0,
+            "minAngle" to angles.min,
+            "corrections" to s.badReps,
+            "multiplayer" to (s.players > 1),
+            "partnerCount" to (s.players - 1),
+            "points" to s.goodReps * pointsPerRep,
+        )
         val score = com.movekaki.posecam.sessionScore(state, targetAngle).total
         try {
-            SessionRepository.save(s.exercise, assignmentId, state, targetAngle, mapOf("game" to game)) { error, todayAverage ->
+            SessionRepository.save(s.exercise, assignmentId, state, targetAngle, summary + mapOf("game" to game)) { error, todayAverage ->
                 if (error != null) onDone(null, null, error) else onDone(score, todayAverage, null)
             }
         } catch (e: Exception) {
@@ -87,32 +104,91 @@ class CloudSync {
             .addOnFailureListener { Log.e(TAG, "updatePatient failed", it) }
     }
 
-    /** Reads the physio's plan. [onResult] gets the plan and the assignment id of each exercise. */
-    fun fetchPlan(onResult: (ExercisePlan, Map<ExerciseType, String>) -> Unit) {
-        patientRef.collection("assignments").get()
-            .addOnSuccessListener { snap ->
-                val reps = mutableMapOf<ExerciseType, Int>()
-                val ids = mutableMapOf<ExerciseType, String>()
-                val inactive = mutableSetOf<ExerciseType>()
-                for (doc in snap.documents) {
-                    val type = ExerciseType.entries.find { it.dbId == doc.getString("exerciseId") } ?: continue
-                    if (doc.getBoolean("active") == false) { inactive += type; continue }
-                    doc.getLong("targetReps")?.let { reps[type] = it.toInt() }
-                    ids[type] = doc.id
+    // ---------------------------------------------------------------------------------
+    // The physio's plan, updated live
+    // ---------------------------------------------------------------------------------
+
+    private val listeners = mutableListOf<ListenerRegistration>()
+
+    /**
+     * Listens to this patient's active assignments, the exercise catalogue and the patient
+     * document (for physioNote). [onResult] runs every time the physio adds, changes or
+     * removes an assignment, or edits an exercise, usually within a second.
+     *
+     * Firestore keeps a copy on the phone, so this also works offline with the last plan.
+     */
+    fun listenToPlan(onResult: (ExercisePlan) -> Unit) {
+        stopListening()
+        val db = Firebase.firestore
+        var assignments: List<Assignment>? = null
+        var exercises: Map<String, Exercise>? = null
+        var note = ""
+
+        fun publish() {
+            val list = assignments ?: return
+            val catalogue = exercises ?: return
+            onResult(buildPlan(list, catalogue, note))
+        }
+
+        listeners += patientRef.addSnapshotListener { snap, err ->
+            if (err != null) { Log.e(TAG, "patient listener failed", err); return@addSnapshotListener }
+            note = snap?.getString("physioNote") ?: ""
+            publish()
+        }
+        listeners += patientRef.collection("assignments").whereEqualTo("active", true)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) { Log.e(TAG, "assignments listener failed", err); return@addSnapshotListener }
+                assignments = snap.documents.mapNotNull { d ->
+                    try { d.toObject(Assignment::class.java)?.copy(id = d.id) } catch (e: Exception) {
+                        Log.e(TAG, "assignment ${d.id} has a field of the wrong type", e); null
+                    }
                 }
-                patientRef.get().addOnCompleteListener { t ->
-                    val note = if (t.isSuccessful) t.result?.getString("physioNote") ?: "" else ""
-                    val enabled = ExerciseType.entries.filter { it !in inactive || it in ids }.toSet()
-                    onResult(
-                        ExercisePlan(
-                            reps = ExerciseType.entries.associateWith { reps[it] ?: it.defaultReps },
-                            enabled = enabled.ifEmpty { ExerciseType.entries.toSet() },
-                            physioNote = note,
-                        ),
-                        ids,
-                    )
-                }
+                publish()
             }
-            .addOnFailureListener { Log.e(TAG, "fetchPlan failed", it) }
+        listeners += db.collection("exercises").addSnapshotListener { snap, err ->
+            if (err != null || snap == null) { Log.e(TAG, "exercises listener failed", err); return@addSnapshotListener }
+            exercises = snap.documents.mapNotNull { d ->
+                try { d.toObject(Exercise::class.java)?.copy(id = d.id) } catch (e: Exception) {
+                    Log.e(TAG, "exercise ${d.id} has a field of the wrong type", e); null
+                }
+            }.associateBy { it.id }
+            publish()
+        }
+    }
+
+    fun stopListening() {
+        listeners.forEach { it.remove() }
+        listeners.clear()
+    }
+
+    /**
+     * Turns the assignments into the plan the app uses.
+     *  - Our two built-in exercises are always listed (greyed out if not assigned). If nothing at
+     *    all is assigned yet, both stay available so the app can be tested.
+     *  - Every other assigned exercise is listed after them if the app can check it
+     *    (Exercise.playable: it has a usable angle rule). GeneralAnalyzer checks those.
+     */
+    private fun buildPlan(list: List<Assignment>, catalogue: Map<String, Exercise>, note: String): ExercisePlan {
+        val custom = list.mapNotNull { a ->
+            val doc = catalogue[a.exerciseId] ?: return@mapNotNull null
+            if (ExerciseType.entries.any { it.dbId == doc.id } || !doc.playable) return@mapNotNull null
+            ExerciseType.fromDatabase(doc)
+        }.distinct()
+        val all = ExerciseType.entries + custom
+        val byType = all.associateWith { t -> list.firstOrNull { it.exerciseId == t.dbId } }
+        val assigned = byType.filterValues { it != null }.keys
+        return ExercisePlan(
+            reps = all.associateWith { t ->
+                byType[t]?.targetReps?.takeIf { it > 0 } ?: t.defaultReps
+            },
+            enabled = assigned.ifEmpty { ExerciseType.entries.toSet() },
+            physioNote = note,
+            exercises = all,
+            documents = all.mapNotNull { t -> catalogue[t.dbId]?.let { t to it } }.toMap(),
+            settings = all.associateWith { t ->
+                ExerciseSettings.from(t, catalogue[t.dbId], byType[t])
+            },
+            assignmentIds = byType.mapNotNull { (t, a) -> a?.let { t to it.id } }.toMap(),
+        )
     }
 }

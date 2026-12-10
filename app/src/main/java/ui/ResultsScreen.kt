@@ -28,8 +28,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.movekaki.posecam.AppState
+import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.Screen
 import com.movekaki.posecam.data.SessionResult
+import com.movekaki.posecam.i18n.A
 import kotlinx.coroutines.delay
 
 @Composable
@@ -45,85 +47,112 @@ fun ResultsScreen(app: AppState) {
         delay(500)
         val foodCount = r.food.values.sum() + (r2?.food?.values?.sum() ?: 0)
         app.speaker.say(
-            "You did ${r.goodReps} good reps and got ${r.stars} stars. " +
-                    if (foodCount > 0) "You earned $foodCount food for Kaki!" else "Keep going to earn food for Kaki!",
+            T.resultsSpoken(r.goodReps, r.stars, foodCount),
             interrupt = true, allowRepeat = true,
         )
     }
 
-    Row(Modifier.fillMaxSize().background(MK.Cream).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    // sideways: results left, buttons right. Upright: results on top, buttons below.
+    TwoPane(Modifier.fillMaxSize().background(MK.Cream).padding(16.dp), firstShare = 0.6f, first = { half ->
         Column(
-            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+            half.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 when {
-                    r.beatRival -> "You beat Ah Huat! 🏆"
-                    r.finished -> "You finished! 🎉"
-                    else -> "Good effort! 💪"
+                    r.beatRival -> T.beatRivalTitle
+                    r.finished -> T.finishedTitle
+                    else -> T.goodEffortTitle
                 },
                 style = MaterialTheme.typography.headlineLarge, color = MK.TealDark,
             )
             Stars(r.stars)
+            if (app.isPlayer) {
+                MKCard(Modifier.fillMaxWidth(), color = Color(0xFFE3F2FD)) {
+                    Text(A.notSavedPlayer, style = MaterialTheme.typography.titleMedium, color = MK.TealDark, fontWeight = FontWeight.Bold)
+                }
+            }
             // Session score and today's average, both out of 100 (saved to Firestore)
-            MKCard(Modifier.fillMaxWidth(), color = Color(0xFFE3F2FD)) {
+            if (!app.isPlayer) MKCard(Modifier.fillMaxWidth(), color = Color(0xFFE3F2FD)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val score = app.lastScore
                     if (score != null) {
                         Text(
-                            "Session score: $score / 100",
+                            T.sessionScore(score),
                             style = MaterialTheme.typography.headlineSmall, color = MK.TealDark, fontWeight = FontWeight.Bold,
                         )
                     } else {
-                        val status = app.saveStatus ?: "Saving…"
+                        val code = app.saveStatus ?: AppState.SAVE_SAVING
+                        val failed = code == AppState.SAVE_NO_REPS || code.startsWith("ERR:")
                         Text(
-                            status,
+                            when {
+                                code == AppState.SAVE_SLOW -> T.stillSaving
+                                code == AppState.SAVE_NO_REPS -> T.noRepsCounted
+                                code.startsWith("ERR:") -> T.notSaved(code.removePrefix("ERR:"))
+                                else -> T.saving
+                            },
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (status.startsWith("Not saved")) MK.Bad else MK.TealDark,
+                            color = if (failed) MK.Bad else MK.TealDark,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                     app.todayAverage?.let {
-                        Text("Today's average: $it / 100", style = MaterialTheme.typography.titleMedium)
+                        Text(T.todayAverage(it), style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
-            ResultCard(if (r2 != null) "Player 1" else "${r.exercise.emoji} ${r.exercise.title}", r)
-            if (r2 != null) ResultCard("Player 2", r2)
+            // family game on two phones: show names; same phone: Player 1 and 2
+            val online = app.lastRoomCode != null
+            val partnerName = app.lastRoomName
+            ResultCard(
+                when {
+                    online -> app.settings.name.ifBlank { T.you }
+                    r2 != null -> T.player(1)
+                    else -> "${r.exercise.emoji} ${T.title(r.exercise)}"
+                },
+                r,
+            )
+            if (r2 != null) ResultCard(if (online) partnerName ?: A.partner else T.player(2), r2)
         }
-
+    }, second = { half ->
         // scrolls on small phones so nothing gets squashed
         Column(
-            Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+            half.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            BigButton("🦦  Feed Kaki", Modifier.fillMaxWidth().height(104.dp), color = MK.Orange) { app.go(Screen.Home) }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                BigOutlineButton("🔁 Again", Modifier.weight(1f)) { app.go(Screen.Game(r.exercise, r.players)) }
-                BigOutlineButton("📋 Other", Modifier.weight(1f)) { app.go(Screen.Pick) }
+            BigButton(if (app.isPlayer) A.home else T.feedKaki, Modifier.fillMaxWidth().height(104.dp), color = MK.Orange) { app.go(Screen.Home) }
+            if (app.isPlayer) {
+                BigOutlineButton(A.joinGame, Modifier.fillMaxWidth()) { app.go(Screen.JoinRoom) }
+            } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BigOutlineButton(T.again, Modifier.weight(1f)) {
+                    // a family game makes a new code; the family member joins again
+                    app.go(if (app.lastRoomCode != null) Screen.HostRoom(r.exercise) else Screen.Game(r.exercise, r.players))
+                }
+                BigOutlineButton(T.other, Modifier.weight(1f)) { app.go(Screen.Pick) }
             }
-            MKCard(Modifier.fillMaxWidth(), color = Color(0xFFFFF8E1)) {
+            // family players have no Kaki to feed
+            if (!app.isPlayer) MKCard(Modifier.fillMaxWidth(), color = Color(0xFFFFF8E1)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Text("Food earned for Kaki", style = MaterialTheme.typography.titleLarge)
+                    Text(T.foodEarned, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
                     val all = r.food.toMutableMap()
                     r2?.food?.forEach { (k, v) -> all[k] = (all[k] ?: 0) + v }
                     if (all.isEmpty()) {
-                        Text("No food this time.\nDo 3 good reps in a row to find food on the river!", style = MaterialTheme.typography.bodyLarge)
+                        Text(T.noFood, style = MaterialTheme.typography.bodyLarge)
                     } else {
                         all.forEach { (food, n) ->
-                            Text("${food.emoji}  ${food.title}  x$n", fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 44.sp)
+                            Text("${food.emoji}  ${T.food(food)}  x$n", fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 44.sp)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Tip: steady rhythm + combos = better food!",
+                        T.foodTip,
                         style = MaterialTheme.typography.bodyMedium, color = Color.DarkGray,
                     )
                 }
             }
         }
-    }
+    })
 }
 
 @Composable
@@ -145,15 +174,15 @@ private fun ResultCard(title: String, r: SessionResult) {
     MKCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge, color = MK.TealDark)
-            Text("✅ Good reps: ${r.goodReps}", style = MaterialTheme.typography.titleMedium)
-            if (r.badReps > 0) Text("❌ Reps to fix: ${r.badReps}", style = MaterialTheme.typography.titleMedium)
-            Text("🎯 Correct form: ${(r.accuracy * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+            Text(T.goodRepsN(r.goodReps), style = MaterialTheme.typography.titleMedium)
+            if (r.badReps > 0) Text(T.repsToFix(r.badReps), style = MaterialTheme.typography.titleMedium)
+            Text(T.correctForm((r.accuracy * 100).toInt()), style = MaterialTheme.typography.titleMedium)
             val racePct = if (r.raceLengthM > 0) (100 * r.distanceM / r.raceLengthM).coerceIn(0, 100) else 0
-            Text("🚣 Rowed $racePct% of the race", style = MaterialTheme.typography.titleMedium)
-            Text("⏱ Time: ${r.durationSec / 60} min ${r.durationSec % 60} s", style = MaterialTheme.typography.titleMedium)
+            Text(T.rowedPercent(racePct), style = MaterialTheme.typography.titleMedium)
+            Text(T.time(r.durationSec / 60, r.durationSec % 60), style = MaterialTheme.typography.titleMedium)
             val top = r.mistakes.maxByOrNull { it.value }
             if (top != null) {
-                Text("Next time: ${top.key}", style = MaterialTheme.typography.titleMedium, color = MK.Bad, fontWeight = FontWeight.Bold)
+                Text(T.nextTime(T.cue(top.key)), style = MaterialTheme.typography.titleMedium, color = MK.Bad, fontWeight = FontWeight.Bold)
             }
         }
     }

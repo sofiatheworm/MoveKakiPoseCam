@@ -9,14 +9,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
+import com.movekaki.posecam.ui.CreateAccountScreen
 import com.movekaki.posecam.ui.ExercisePickScreen
 import com.movekaki.posecam.ui.GameScreen
 import com.movekaki.posecam.ui.HomeScreen
+import com.movekaki.posecam.ui.HostRoomScreen
+import com.movekaki.posecam.ui.JoinRoomScreen
+import com.movekaki.posecam.ui.LogInScreen
 import com.movekaki.posecam.ui.MK
 import com.movekaki.posecam.ui.MoveKakiTheme
+import com.movekaki.posecam.ui.PlayerHomeScreen
 import com.movekaki.posecam.ui.ProgressScreen
 import com.movekaki.posecam.ui.ResultsScreen
 import com.movekaki.posecam.ui.SettingsScreen
+import com.movekaki.posecam.ui.WelcomeScreen
 
 class MainActivity : ComponentActivity() {
     private lateinit var app: AppState
@@ -27,17 +33,30 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MoveKakiTheme {
-                // phone back button goes back to Home (or closes the app from Home)
-                BackHandler(enabled = app.screen != Screen.Home) {
-                    app.go(if (app.screen is Screen.Game) Screen.Pick else Screen.Home)
+                // phone back button goes back to Home (or closes the app from Home / Welcome).
+                // The game room screens handle the back button themselves.
+                BackHandler(enabled = app.screen != Screen.Home && app.screen != Screen.Welcome) {
+                    app.go(
+                        when (app.screen) {
+                            Screen.LogIn, Screen.CreateAccount -> Screen.Welcome
+                            is Screen.Game -> if (app.isPlayer) Screen.Home else Screen.Pick
+                            else -> Screen.Home
+                        }
+                    )
                 }
                 // New Android versions draw the app under the navigation bar and the camera
                 // notch. safeDrawingPadding keeps every screen inside the visible area.
                 Box(Modifier.fillMaxSize().background(MK.Cream).safeDrawingPadding()) {
                     when (val s = app.screen) {
-                        Screen.Home -> HomeScreen(app)
+                        Screen.Welcome -> WelcomeScreen(app)
+                        Screen.LogIn -> LogInScreen(app)
+                        Screen.CreateAccount -> CreateAccountScreen(app)
+                        Screen.Home -> if (app.isPlayer) PlayerHomeScreen(app) else HomeScreen(app)
                         Screen.Pick -> ExercisePickScreen(app)
-                        is Screen.Game -> GameScreen(app, s.exercise, s.players)
+                        // key: a new race starts fresh even if it is the same exercise again
+                        is Screen.Game -> androidx.compose.runtime.key(s) { GameScreen(app, s.exercise, s.players, s.room) }
+                        is Screen.HostRoom -> HostRoomScreen(app, s.exercise)
+                        Screen.JoinRoom -> JoinRoomScreen(app)
                         Screen.Results -> ResultsScreen(app)
                         Screen.Progress -> ProgressScreen(app)
                         Screen.Settings -> SettingsScreen(app)

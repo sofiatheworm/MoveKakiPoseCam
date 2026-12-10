@@ -70,4 +70,5 @@ dependencies {
     // Firebase (the BoM picks matching versions for every Firebase library)
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-auth")
 }

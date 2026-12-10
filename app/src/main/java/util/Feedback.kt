@@ -6,11 +6,23 @@ import android.media.ToneGenerator
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.movekaki.posecam.i18n.Lang
 import java.util.Locale
 
-/** Voice guidance using Android Text-to-Speech. Slightly slower speed for elderly users. */
+/**
+ * Voice guidance using Android Text-to-Speech. Slightly slower speed for elderly users.
+ * Speaks in the language picked in Settings (see setLanguage).
+ */
 class Speaker(context: Context) {
     private var ready = false
+    private var lang = Lang.EN
+
+    /** True if the phone has no voice for the chosen language. Settings shows a tip then. */
+    var voiceMissing by mutableStateOf(false)
+        private set
     private var lastText = ""
     private var lastTime = 0L
     var enabled = true
@@ -22,12 +34,25 @@ class Speaker(context: Context) {
         }
     }
 
+    /** Call when the patient picks a language. */
+    fun setLanguage(l: Lang) {
+        lang = l
+        if (ready) setupVoice()
+    }
+
     private fun setupVoice() {
-        val sg = Locale("en", "SG")
-        val result = tts.setLanguage(sg)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts.setLanguage(Locale.UK)
+        // try the main voice first, then other voices for the same language
+        val tries = when (lang) {
+            Lang.EN -> listOf(Locale("en", "SG"), Locale.UK, Locale.US)
+            Lang.MS -> listOf(Locale("ms", "MY"), Locale("ms", "SG"), Locale("ms"))
+            Lang.ZH -> listOf(Locale.SIMPLIFIED_CHINESE, Locale("zh", "SG"), Locale.CHINESE)
+            Lang.TA -> listOf(Locale("ta", "IN"), Locale("ta", "SG"), Locale("ta"))
         }
+        val found = tries.firstOrNull { loc ->
+            val r = tts.setLanguage(loc)
+            r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+        }
+        voiceMissing = found == null
         tts.setSpeechRate(0.9f)
     }
 
@@ -37,13 +62,15 @@ class Speaker(context: Context) {
      * The same sentence is not repeated within 5 s unless allowRepeat = true.
      */
     fun say(text: String, interrupt: Boolean = false, allowRepeat: Boolean = false) {
-        if (!enabled || !ready || text.isBlank()) return
+        // no voice for this language: stay quiet rather than read it with the wrong voice
+        if (!enabled || !ready || voiceMissing || text.isBlank()) return
         val now = SystemClock.elapsedRealtime()
         if (!interrupt && tts.isSpeaking) return
         if (!allowRepeat && text == lastText && now - lastTime < 5000) return
         lastText = text
         lastTime = now
-        val clean = text.replace(Regex("[^\\p{L}\\p{N}\\p{P}\\s]"), "") // drop emojis
+        // drop emojis (\p{M} keeps the vowel signs that Tamil needs)
+        val clean = text.replace(Regex("[^\\p{L}\\p{M}\\p{N}\\p{P}\\s]"), "")
         tts.speak(clean, if (interrupt) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "mk$now")
     }
 

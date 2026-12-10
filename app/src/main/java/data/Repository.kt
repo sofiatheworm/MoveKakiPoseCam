@@ -99,7 +99,8 @@ class Repository(context: Context) {
             val food = JSONObject(); s.food.forEach { (k, v) -> food.put(k.name, v) }
             val mistakes = JSONObject(); s.mistakes.forEach { (k, v) -> mistakes.put(k, v) }
             return JSONObject()
-                .put("exercise", s.exercise.name).put("timestamp", s.timestamp)
+                .put("exercise", s.exercise.name).put("exerciseTitle", s.exercise.title)
+                .put("exerciseEmoji", s.exercise.emoji).put("timestamp", s.timestamp)
                 .put("goodReps", s.goodReps).put("badReps", s.badReps)
                 .put("consistency", s.consistency.toDouble()).put("durationSec", s.durationSec)
                 .put("distanceM", s.distanceM).put("raceLengthM", s.raceLengthM)
@@ -111,7 +112,10 @@ class Repository(context: Context) {
             val food = j.optJSONObject("food")
             val mistakes = j.optJSONObject("mistakes")
             return SessionResult(
-                exercise = ExerciseType.valueOf(j.getString("exercise")),
+                exercise = ExerciseType.fromSaved(
+                    j.getString("exercise"), j.optString("exerciseTitle", "").ifBlank { null },
+                    j.optString("exerciseEmoji", "").ifBlank { null },
+                ),
                 timestamp = j.getLong("timestamp"),
                 goodReps = j.optInt("goodReps"), badReps = j.optInt("badReps"),
                 consistency = j.optDouble("consistency", 0.0).toFloat(),
