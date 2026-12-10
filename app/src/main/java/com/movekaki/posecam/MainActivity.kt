@@ -1,0 +1,297 @@
+package com.movekaki.posecam
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+enum class Exercise(val label: String) { KNEE_ANGLES("Knee angles"), SHOULDER_RAISE("Shoulder raise") }
+
+/** What the analyzer produces for each frame. Width/height are of the upright frame. */
+data class FrameResult(
+    val person: Person?,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val inferenceMs: Long,
+    /** Set when the shoulder raise exercise is selected. */
+    val rehab: RehabState? = null,
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                var granted by remember {
+                    mutableStateOf(
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                    )
+                }
+                val launcher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted = it }
+                LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+
+                if (granted) PoseCameraScreen()
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
+                        Text("Allow camera")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PoseCameraScreen() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var useFrontCamera by remember { mutableStateOf(true) }
+    var exercise by remember { mutableStateOf(Exercise.SHOULDER_RAISE) }
+    var showSkeleton by remember { mutableStateOf(true) }
+    // Shared with the camera thread.
+    val exerciseRef = remember { AtomicReference(Exercise.SHOULDER_RAISE) }
+    val resetRequested = remember { AtomicBoolean(false) }
+    val shoulderCounter = remember { ShoulderRaiseCounter() }
+    val results = remember { MutableStateFlow<FrameResult?>(null) }
+    val result by results.collectAsState()
+
+    // Load the model once. If pose.tflite is missing, show the error instead of crashing.
+    val detectorOrError = remember {
+        runCatching { PoseDetector(context) }
+    }
+    val detector = detectorOrError.getOrNull()
+    val analysisExecutor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
+    DisposableEffect(Unit) {
+        onDispose {
+            // Close the model on the analysis thread, after any frame still running.
+            analysisExecutor.execute { detector?.close() }
+            analysisExecutor.shutdown()
+        }
+    }
+
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+
+    // (Re)bind the camera whenever the front/back choice changes.
+    LaunchedEffect(useFrontCamera, detector) {
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            val provider = providerFuture.get()
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                .build()
+            if (detector != null) {
+                analysis.setAnalyzer(analysisExecutor) { image ->
+                    analyzeFrame(image, detector, results, exerciseRef.get(), shoulderCounter, resetRequested)
+                }
+            }
+            val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
+            else CameraSelector.DEFAULT_BACK_CAMERA
+            try {
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+            } catch (e: Exception) {
+                Log.e("PoseCam", "Camera bind failed", e)
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        if (showSkeleton) PoseOverlay(result, mirror = useFrontCamera, modifier = Modifier.fillMaxSize())
+
+        // Info panel
+        Column(
+            Modifier
+                .safeDrawingPadding()
+                .padding(12.dp)
+                .background(Color(0x99000000))
+                .padding(10.dp)
+        ) {
+            if (detector == null) {
+                Text(
+                    "Model not loaded: ${detectorOrError.exceptionOrNull()?.message}\n" +
+                        "Put your model at app/src/main/assets/${PoseDetector.MODEL_FILE}",
+                    color = Color.Red
+                )
+            } else {
+                val r = result
+                val p = r?.person
+                if (exercise == Exercise.SHOULDER_RAISE) {
+                    val st = r?.rehab ?: RehabState()
+                    Text("Reps: ${st.reps}", color = Color.White, fontSize = 30.sp)
+                    Text("Arm angle: ${st.angle}°  (${st.stage})", color = Color.White, fontSize = 20.sp)
+                    Text(st.formMessage, color = Color(0xFFFFD600), fontSize = 20.sp)
+                } else {
+                    val aspect = if (r != null) r.frameWidth.toFloat() / r.frameHeight else 1f
+                    val left = p?.let { leftKneeAngle(it, aspect) }
+                    val right = p?.let { rightKneeAngle(it, aspect) }
+                    Text("Left knee:  ${left?.let { "%.0f°".format(it) } ?: "--"}", color = Color.White, fontSize = 22.sp)
+                    Text("Right knee: ${right?.let { "%.0f°".format(it) } ?: "--"}", color = Color.White, fontSize = 22.sp)
+                }
+                Text(
+                    if (p == null) "No person" else "Person %.2f".format(p.score),
+                    color = Color.LightGray, fontSize = 13.sp
+                )
+                Text("${r?.inferenceMs ?: "-"} ms · ${detector.modelInfo}", color = Color.LightGray, fontSize = 13.sp)
+            }
+        }
+
+        Column(
+            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Exercise.entries.forEach { e ->
+                    FilterChip(
+                        selected = exercise == e,
+                        onClick = { exercise = e; exerciseRef.set(e) },
+                        label = { Text(e.label, color = Color.White) },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { useFrontCamera = !useFrontCamera }) {
+                    Text(if (useFrontCamera) "Back cam" else "Front cam")
+                }
+                Button(onClick = { showSkeleton = !showSkeleton }) {
+                    Text(if (showSkeleton) "Hide skeleton" else "Show skeleton")
+                }
+                if (exercise == Exercise.SHOULDER_RAISE) {
+                    Button(onClick = { resetRequested.set(true) }) { Text("Reset") }
+                }
+            }
+        }
+    }
+}
+
+/** Converts the camera frame to an upright Bitmap, runs the model, publishes the result. */
+private fun analyzeFrame(
+    image: ImageProxy,
+    detector: PoseDetector,
+    results: MutableStateFlow<FrameResult?>,
+    exercise: Exercise,
+    shoulderCounter: ShoulderRaiseCounter,
+    resetRequested: AtomicBoolean,
+) {
+    image.use {
+        val raw = it.toBitmap()
+        val rotation = it.imageInfo.rotationDegrees
+        val upright = if (rotation == 0) raw else Bitmap.createBitmap(
+            raw, 0, 0, raw.width, raw.height,
+            Matrix().apply { postRotate(rotation.toFloat()) }, true
+        )
+        val t0 = SystemClock.uptimeMillis()
+        val person = try {
+            detector.detect(upright)
+        } catch (e: Exception) {
+            Log.e("PoseCam", "Inference failed", e)
+            null
+        }
+        val ms = SystemClock.uptimeMillis() - t0
+        if (resetRequested.getAndSet(false)) shoulderCounter.reset()
+        val rehab = if (exercise == Exercise.SHOULDER_RAISE) {
+            shoulderCounter.update(person, upright.width.toFloat() / upright.height, SystemClock.uptimeMillis())
+        } else null
+        results.value = FrameResult(person, upright.width, upright.height, ms, rehab)
+    }
+}
+
+/**
+ * Draws the skeleton. Maps frame coordinates (0..1) to screen coordinates using the same
+ * center-crop that PreviewView's FILL_CENTER uses. Front camera preview is mirrored, so mirror x.
+ */
+@Composable
+fun PoseOverlay(result: FrameResult?, mirror: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val r = result ?: return@Canvas
+        val p = r.person ?: return@Canvas
+        val scale = maxOf(size.width / r.frameWidth, size.height / r.frameHeight)
+        val offX = (size.width - r.frameWidth * scale) / 2f
+        val offY = (size.height - r.frameHeight * scale) / 2f
+        fun toScreen(k: Keypoint): Offset {
+            val nx = if (mirror) 1f - k.x else k.x
+            return Offset(offX + nx * r.frameWidth * scale, offY + k.y * r.frameHeight * scale)
+        }
+
+        for ((a, b) in Coco.SKELETON) {
+            val ka = p.keypoints[a]; val kb = p.keypoints[b]
+            if (ka.score >= KEYPOINT_MIN_SCORE && kb.score >= KEYPOINT_MIN_SCORE) {
+                drawLine(Color(0xFF00E676), toScreen(ka), toScreen(kb), strokeWidth = 8f)
+            }
+        }
+        p.keypoints.forEachIndexed { i, k ->
+            if (k.score >= KEYPOINT_MIN_SCORE) {
+                val isKnee = i == Coco.LEFT_KNEE || i == Coco.RIGHT_KNEE
+                drawCircle(
+                    if (isKnee) Color(0xFFFFD600) else Color.White,
+                    radius = if (isKnee) 16f else 10f,
+                    center = toScreen(k)
+                )
+            }
+        }
+    }
+}
