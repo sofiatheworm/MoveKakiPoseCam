@@ -44,7 +44,8 @@ fun ExercisePickScreen(app: AppState) {
 
     // only the exercises in the patient's plan (what the physio assigned)
     val list = app.plan.exercises.filter { it in app.plan.enabled || !it.builtIn }
-    val scroll = list.size > 2
+    // the balance game card is always added, so scroll once there are 2 exercises or more
+    val scroll = list.size + 1 > 2
     fun play(ex: ExerciseType) = app.go(if (players == 3) Screen.HostRoom(ex) else Screen.Game(ex, players))
 
     @Composable
@@ -75,6 +76,7 @@ fun ExercisePickScreen(app: AppState) {
                     val size = if (scroll) Modifier.fillMaxWidth().height(300.dp) else Modifier.weight(1f).fillMaxWidth()
                     ExerciseCard(ex, app.repsFor(ex), size) { play(ex) }
                 }
+                BalanceCard(if (scroll) Modifier.fillMaxWidth().height(260.dp) else Modifier.weight(1f).fillMaxWidth()) { app.go(Screen.Balance) }
             }
         } else {
             // sideways: Back, title, and who is playing, all on one line to save space
@@ -98,6 +100,7 @@ fun ExercisePickScreen(app: AppState) {
                     val size = if (scroll) Modifier.width(440.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()
                     ExerciseCard(ex, app.repsFor(ex), size) { play(ex) }
                 }
+                BalanceCard(if (scroll) Modifier.width(360.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()) { app.go(Screen.Balance) }
             }
         }
     }
@@ -139,6 +142,25 @@ private fun ExerciseCard(ex: ExerciseType, reps: Int, modifier: Modifier, onClic
                     BigButton(T.start, Modifier.fillMaxWidth(), color = MK.Orange, onClick = onClick)
                 }
             }
+        }
+    }
+}
+
+/** Card for the one-leg balance game (books on the head, 15 seconds). */
+@Composable
+private fun BalanceCard(modifier: Modifier, onClick: () -> Unit) {
+    MKCard(modifier.clickable(onClick = onClick)) {
+        Column(
+            Modifier.fillMaxSize().padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Text("🧍📚 Balance game", style = MaterialTheme.typography.headlineSmall, color = MK.TealDark, textAlign = TextAlign.Center)
+            Text(
+                "Stand on one leg for 15 seconds. Keep the books on your head!",
+                style = MaterialTheme.typography.titleMedium, color = MK.Ink, textAlign = TextAlign.Center,
+            )
+            BigButton(T.start, Modifier.fillMaxWidth(), color = MK.Orange, onClick = onClick)
         }
     }
 }

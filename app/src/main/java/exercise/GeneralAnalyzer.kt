@@ -8,6 +8,8 @@ import com.movekaki.posecam.pose.KP
 import com.movekaki.posecam.pose.Person
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.sqrt
 import com.movekaki.posecam.Person as CounterPerson
 
 /**
@@ -33,10 +35,23 @@ import com.movekaki.posecam.Person as CounterPerson
  * Works for both directions: lifting (target angle bigger than rest, e.g. knee straightening)
  * and bending (target smaller than rest, e.g. elbow curl). With side "both", whichever side
  * is moving more is used, so the patient can use either arm or leg.
+ *
+ * Leg joints facing the camera (e.g. knee raise): when the thigh comes up towards the phone it
+ * looks shorter in the picture, and in 2D the hip, knee and ankle still look like a straight line.
+ * So for angles made only of shoulder / hip / knee / ankle points, the depth of each leg bone is
+ * estimated from how much shorter it looks than its full length (see legDepth), and the angle is
+ * measured in 3D. Side-on to the camera nothing is shortened, so it gives the normal 2D angle.
  */
 class GeneralAnalyzer(private val exercise: Exercise, settings: ExerciseSettings) : ExerciseAnalyzer() {
 
     private enum class Phase { RESTING, MOVING, AT_TARGET, RETURNING }
+
+    private companion object {
+        /** TUNE: how slowly the remembered full leg length is forgotten, per frame (1 = never). */
+        const val LENGTH_FORGET = 0.9995f
+        /** TUNE: a bone that looks at least this share of its full length counts as flat to the camera. */
+        const val SHORT_OK = 0.92f
+    }
 
     private val d = exercise.detection
     private val rule = d.angles.first()
@@ -91,6 +106,7 @@ class GeneralAnalyzer(private val exercise: Exercise, settings: ExerciseSettings
     override fun canSee(p: Person): Boolean = sides.any { ids -> p.allVisible(ids) }
 
     override fun countFrame(p: CounterPerson, nowMs: Long): RehabState {
+        updateLegLengths(p)
         // the side that is furthest towards the target
         val angle = sides.mapNotNull { ids -> angleAt(p, ids) }.maxByOrNull { progress(it) }
             ?: return snapshot(0f, lastMessage)
@@ -210,10 +226,95 @@ class GeneralAnalyzer(private val exercise: Exercise, settings: ExerciseSettings
         return ((angle - startEdge) / span).coerceIn(0f, 1f)
     }
 
+    // ---- leg depth (for knee raises and other leg moves facing the camera) ----
+
+    /** Full length of each leg bone seen so far, as a share of the trunk length. [0] = left, [1] = right. */
+    private val thighRatio = FloatArray(2)
+    private val shinRatio = FloatArray(2)
+
+    /** Trunk length (shoulder centre to hip centre). It hardly changes in the picture when the leg moves. */
+    private fun trunkLength(p: CounterPerson): Float? {
+        fun mid(l: Int, r: Int): Pair<Float, Float>? {
+            val pts = listOf(l, r).mapNotNull { i -> p.keypoints.getOrNull(i)?.takeIf { it.score >= KP.MIN_SCORE } }
+            if (pts.isEmpty()) return null
+            return pts.map { it.x }.average().toFloat() to pts.map { it.y }.average().toFloat()
+        }
+        val (sx, sy) = mid(KP.L_SHOULDER, KP.R_SHOULDER) ?: return null
+        val (hx, hy) = mid(KP.L_HIP, KP.R_HIP) ?: return null
+        val len = sqrt((sx - hx) * (sx - hx) + (sy - hy) * (sy - hy))
+        return len.takeIf { it > 1e-4f }
+    }
+
+    private fun dist2d(p: CounterPerson, i: Int, j: Int): Float? {
+        val a = p.keypoints.getOrNull(i)?.takeIf { it.score >= KP.MIN_SCORE } ?: return null
+        val b = p.keypoints.getOrNull(j)?.takeIf { it.score >= KP.MIN_SCORE } ?: return null
+        return sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
+    }
+
+    /**
+     * Remembers the longest each leg bone has looked (standing straight = full length).
+     * It slowly forgets, so one bad frame doesn't spoil it for the whole game.
+     */
+    private fun updateLegLengths(p: CounterPerson) {
+        val trunk = trunkLength(p) ?: return
+        for (side in 0..1) {
+            val hip = if (side == 0) KP.L_HIP else KP.R_HIP
+            val knee = if (side == 0) KP.L_KNEE else KP.R_KNEE
+            val ankle = if (side == 0) KP.L_ANKLE else KP.R_ANKLE
+            dist2d(p, hip, knee)?.let { thighRatio[side] = max(it / trunk, thighRatio[side] * LENGTH_FORGET) }
+            dist2d(p, knee, ankle)?.let { shinRatio[side] = max(it / trunk, shinRatio[side] * LENGTH_FORGET) }
+        }
+    }
+
+    /**
+     * How far a bone points towards (or away from) the camera, from how much shorter it looks
+     * than its full length. Small differences (up to SHORT_OK) are treated as no depth, so
+     * normal wobble in the tracking doesn't look like a bent leg.
+     */
+    private fun legDepth(seen: Float, full: Float): Float {
+        if (full <= 0f) return 0f
+        val f = (seen / (full * SHORT_OK)).coerceAtMost(1f)
+        return full * sqrt(1f - f * f)
+    }
+
+    /**
+     * Angle at the middle point in 3D, for angles made of shoulder / hip / knee / ankle on one side.
+     * Depth of each point (towards the camera = +): shoulder and hip 0, knee = thigh depth (the
+     * thigh comes forward), ankle = knee depth minus shin depth (the foot tucks back under the knee).
+     * Returns null when it can't be used (other joints, or the trunk isn't visible).
+     */
+    private fun legAngle3d(p: CounterPerson, ids: List<Int>): Float? {
+        val left = listOf(KP.L_SHOULDER, KP.L_HIP, KP.L_KNEE, KP.L_ANKLE)
+        val right = listOf(KP.R_SHOULDER, KP.R_HIP, KP.R_KNEE, KP.R_ANKLE)
+        val side = when {
+            left.containsAll(ids) -> 0
+            right.containsAll(ids) -> 1
+            else -> return null
+        }
+        val chain = if (side == 0) left else right
+        val trunk = trunkLength(p) ?: return null
+        val hip = chain[1]; val knee = chain[2]; val ankle = chain[3]
+        val thighDepth = dist2d(p, hip, knee)?.let { legDepth(it, thighRatio[side] * trunk) } ?: 0f
+        val shinDepth = dist2d(p, knee, ankle)?.let { legDepth(it, shinRatio[side] * trunk) } ?: 0f
+        fun z(i: Int) = when (i) {
+            knee -> thighDepth
+            ankle -> thighDepth - shinDepth
+            else -> 0f
+        }
+        val (a, b, c) = ids.map { p.keypoints[it] }
+        val v1x = a.x - b.x; val v1y = a.y - b.y; val v1z = z(ids[0]) - z(ids[1])
+        val v2x = c.x - b.x; val v2y = c.y - b.y; val v2z = z(ids[2]) - z(ids[1])
+        val m = sqrt(v1x * v1x + v1y * v1y + v1z * v1z) * sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
+        if (m < 1e-8f) return null
+        val cos = ((v1x * v2x + v1y * v2y + v1z * v2z) / m).coerceIn(-1f, 1f)
+        return Math.toDegrees(kotlin.math.acos(cos).toDouble()).toFloat()
+    }
+
     /** Angle in degrees at the middle point, or null if a point isn't visible. */
     private fun angleAt(p: CounterPerson, ids: List<Int>): Float? {
         val pts = ids.map { p.keypoints.getOrNull(it) ?: return null }
         if (pts.any { it.score < KP.MIN_SCORE }) return null
+        legAngle3d(p, ids)?.let { return it }
         val (a, b, c) = pts
         val ab = atan2((a.y - b.y).toDouble(), (a.x - b.x).toDouble())
         val cb = atan2((c.y - b.y).toDouble(), (c.x - b.x).toDouble())

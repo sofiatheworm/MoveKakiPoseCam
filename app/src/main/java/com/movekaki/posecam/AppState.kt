@@ -36,6 +36,8 @@ sealed class Screen {
     data object Progress : Screen()
     data object Settings : Screen()
     data object Eq5d : Screen()
+    /** One-leg balance game with books on the head. */
+    data object Balance : Screen()
 }
 
 /** Holds everything the screens need. Created once in MainActivity. */

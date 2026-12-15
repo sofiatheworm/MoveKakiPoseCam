@@ -1,61 +1,63 @@
-package com.movekaki.posecam
+package com.movekaki.posecam.game
 
+import com.movekaki.posecam.pose.KP
+import com.movekaki.posecam.pose.Person
 import kotlin.math.abs
 import kotlin.math.max
 
 /** Where the balance game is up to. */
 enum class BalancePhase { READY, BALANCING, FELL, WON }
 
-/** What the screen shows for the balance game. */
+/** What the balance screen shows. */
 data class BalanceState(
     val phase: BalancePhase = BalancePhase.READY,
-    /** Seconds left on the timer while balancing (15 → 0). */
+    /** Seconds left on the timer (15 -> 0). */
     val secondsLeft: Float = BalanceGame.GAME_SECONDS,
     /**
      * How far the centre of gravity is from the standing foot, sideways, in body heights.
-     * Negative = leaning to the image's left, positive = to the image's right. 0 = perfect.
+     * 0 = perfectly over the foot. Sign = which side (in the picture).
      */
     val lean: Float = 0f,
-    /** Tilt of the book stack in degrees, from the lean. Positive tilts towards the image's right. */
+    /** Tilt of the book stack in degrees (from the lean). */
     val tiltDegrees: Float = 0f,
-    /** Percentage of balancing time spent steady (small lean), 0..100. */
+    /** Share of balancing time spent steady, 0..100. */
     val stability: Int = 0,
-    /** Longest time balanced so far this session, in seconds. */
+    /** Longest time balanced in this visit, in seconds. */
     val bestSeconds: Float = 0f,
-    /** uptimeMillis when the books fell, to animate the fall. */
+    /** When the books fell (System.currentTimeMillis), to animate the fall. */
     val fellAtMillis: Long? = null,
-    val message: String = "Stand side-on or facing the camera, whole body in view",
+    val message: String = "Stand back so your whole body is in view",
 )
 
 /**
- * One-leg balance game.
+ * One-leg balance game with a stack of books on the head.
  *
- * - Lift one foot: the timer (15 s) starts.
- * - Centre of gravity (CoG) is estimated from the body keypoints: the average of the hip
- *   centre (most of the weight), shoulder centre and head. It should stay above the standing
- *   ankle. The sideways distance between them, divided by body height, is the "lean".
- * - The lean tilts the stack of books on the head. Lean too far for too long, or put the
- *   foot down, and the books fall.
- * - Survive 15 s to win. Put both feet down to start a new try.
+ * - Lift one foot: the 15 s timer starts.
+ * - Centre of gravity (CoG) is estimated from the joints, weighting each body part (head,
+ *   upper body, hips and both legs). It should stay above the standing ankle. The sideways gap
+ *   between them, divided by body height, is the "lean".
+ * - The lean tilts the books. Lean too far for too long, or put the foot down, and they fall.
+ * - Last 15 s to win. Put both feet down for a moment to try again.
  *
- * Call update() from the camera thread only.
+ * Works with the pose.Person from PoseDetector (pixel coordinates, already mirrored for the
+ * front camera). Call update() for every camera frame.
  */
 class BalanceGame {
     companion object {
         const val GAME_SECONDS = 15f
-        /** |lean| below this counts as steady (green). */
-        const val STEADY_LEAN = 0.07f
-        /** |lean| above this makes the books start to slide. */
-        const val FALL_LEAN = 0.16f
+        /** |lean| below this counts as steady (green). Make bigger to make the game easier. */
+        const val STEADY_LEAN = 0.09f
+        /** |lean| above this makes the books slide off. Make bigger to make the game easier. */
+        const val FALL_LEAN = 0.18f
         /** How long you may lean past FALL_LEAN before the books fall. */
         const val FALL_GRACE_MS = 600L
         /** How long the foot may touch down (or tracking drop out) before it counts as a fall. */
         const val FOOT_DOWN_GRACE_MS = 500L
-        /** Both feet down this long after a fall/win starts a new try. */
+        /** Both feet down this long after a fall or a win starts a new try. */
         const val RESTART_MS = 1500L
-        /** Stack tilt in degrees per unit of lean. */
         private const val TILT_PER_LEAN = 250f
         private const val MAX_TILT = 60f
+        private const val MIN_SCORE = 0.4f
     }
 
     private var phase = BalancePhase.READY
@@ -92,13 +94,13 @@ class BalanceGame {
         message = msg,
     )
 
-    /** [aspect] = frame width / height. [now] = SystemClock.uptimeMillis(). */
-    fun update(person: Person?, aspect: Float, now: Long): BalanceState {
-        val pose = person?.let { readPose(it, aspect) }
+    /** [person] = the player in this frame (or null). [now] = System.currentTimeMillis(). */
+    fun update(person: Person?, now: Long): BalanceState {
+        val pose = person?.let { readPose(it) }
 
         when (phase) {
             BalancePhase.READY -> {
-                if (pose == null) return state("Step back so your whole body is in view", GAME_SECONDS)
+                if (pose == null) return state("Stand back so your whole body is in view", GAME_SECONDS)
                 smoothLean = pose.lean
                 if (pose.oneLegUp) {
                     phase = BalancePhase.BALANCING
@@ -116,11 +118,10 @@ class BalanceGame {
 
                 if (pose != null && pose.oneLegUp) {
                     lastUpMillis = now
-                    // Smooth the lean so the books sway instead of jittering.
+                    // smooth the lean so the books sway instead of jittering
                     smoothLean += 0.35f * (pose.lean - smoothLean)
                     frames++
                     if (abs(smoothLean) < STEADY_LEAN) steadyFrames++
-
                     if (abs(smoothLean) > FALL_LEAN) {
                         val since = overLeanSince ?: now.also { overLeanSince = it }
                         if (now - since > FALL_GRACE_MS) return fall(now, left, "You leaned too far, the books fell!")
@@ -135,12 +136,12 @@ class BalanceGame {
                     phase = BalancePhase.WON
                     finalSecondsLeft = 0f
                     best = max(best, GAME_SECONDS)
-                    endMessage = "You did it! 15 seconds with the books on your head"
+                    endMessage = "You did it! 15 seconds with the books on your head!"
                     return state(endMessage)
                 }
                 best = max(best, elapsed)
                 val msg = when {
-                    abs(smoothLean) > FALL_LEAN -> "Whoa! Books slipping, straighten up!"
+                    abs(smoothLean) > FALL_LEAN -> "Whoa! The books are slipping, straighten up!"
                     abs(smoothLean) > STEADY_LEAN -> "Leaning, bring your body back over your standing foot"
                     else -> "Steady, great balance!"
                 }
@@ -148,7 +149,6 @@ class BalanceGame {
             }
 
             BalancePhase.FELL, BalancePhase.WON -> {
-                // Both feet down for a moment starts a new try.
                 if (pose != null && !pose.oneLegUp) {
                     val since = bothDownSince ?: now.also { bothDownSince = it }
                     if (now - since > RESTART_MS) {
@@ -174,34 +174,38 @@ class BalanceGame {
 
     private class Pose(val oneLegUp: Boolean, val lean: Float)
 
-    /** Works out whether one foot is up and how far the centre of gravity is from the standing foot. */
-    private fun readPose(p: Person, aspect: Float): Pose? {
-        val k = p.keypoints
-        fun ok(i: Int) = k[i].score >= 0.4f
-        if (!ok(Coco.LEFT_HIP) || !ok(Coco.RIGHT_HIP) || !ok(Coco.LEFT_ANKLE) || !ok(Coco.RIGHT_ANKLE)) return null
+    /** Is one foot up, and how far is the centre of gravity from the standing foot? */
+    private fun readPose(p: Person): Pose? {
+        fun ok(i: Int) = p.visible(i, MIN_SCORE)
+        if (!ok(KP.L_HIP) || !ok(KP.R_HIP) || !ok(KP.L_ANKLE) || !ok(KP.R_ANKLE)) return null
 
-        val lAnkle = k[Coco.LEFT_ANKLE]; val rAnkle = k[Coco.RIGHT_ANKLE]
-        val hipX = (k[Coco.LEFT_HIP].x + k[Coco.RIGHT_HIP].x) / 2
-        val hipY = (k[Coco.LEFT_HIP].y + k[Coco.RIGHT_HIP].y) / 2
-        val shouldersOk = ok(Coco.LEFT_SHOULDER) && ok(Coco.RIGHT_SHOULDER)
-        val shX = if (shouldersOk) (k[Coco.LEFT_SHOULDER].x + k[Coco.RIGHT_SHOULDER].x) / 2 else hipX
-        val shY = if (shouldersOk) (k[Coco.LEFT_SHOULDER].y + k[Coco.RIGHT_SHOULDER].y) / 2 else hipY
-        val headX = if (ok(Coco.NOSE)) k[Coco.NOSE].x else shX
+        val lAnkle = p[KP.L_ANKLE]; val rAnkle = p[KP.R_ANKLE]
+        val hipX = (p[KP.L_HIP].x + p[KP.R_HIP].x) / 2
+        val hipY = (p[KP.L_HIP].y + p[KP.R_HIP].y) / 2
+        val shouldersOk = ok(KP.L_SHOULDER) && ok(KP.R_SHOULDER)
+        val shX = if (shouldersOk) (p[KP.L_SHOULDER].x + p[KP.R_SHOULDER].x) / 2 else hipX
+        val shY = if (shouldersOk) (p[KP.L_SHOULDER].y + p[KP.R_SHOULDER].y) / 2 else hipY
+        val headX = if (ok(KP.NOSE)) p[KP.NOSE].x else shX
 
-        // Standing foot = the lower ankle (bigger y). Leg length = hip to standing ankle.
+        // standing foot = the lower ankle (bigger y, pixels go down)
         val standing = if (lAnkle.y >= rAnkle.y) lAnkle else rAnkle
         val lifted = if (standing === lAnkle) rAnkle else lAnkle
         val legLength = standing.y - hipY
-        if (legLength <= 0.05f) return null
-        // A foot counts as lifted when it is clearly higher than the other one.
+        if (legLength <= 1f) return null
+        // a foot counts as lifted when it is clearly higher than the other one
         val oneLegUp = (standing.y - lifted.y) > 0.12f * legLength
 
-        // Centre of gravity, sideways: mostly the hips, then the trunk and the head.
-        val cogX = 0.6f * hipX + 0.3f * shX + 0.1f * headX
+        // centre of gravity, sideways, from rough body-part weights:
+        // head 8%, upper body 25%, hips 35%, standing leg 16%, lifted leg 16%
+        val standingSide = if (standing === lAnkle) 0 else 1
+        val standKnee = if (standingSide == 0) KP.L_KNEE else KP.R_KNEE
+        val liftKnee = if (standingSide == 0) KP.R_KNEE else KP.L_KNEE
+        val standLegX = if (ok(standKnee)) (p[standKnee].x + standing.x) / 2 else standing.x
+        val liftLegX = if (ok(liftKnee)) (p[liftKnee].x + lifted.x) / 2 else lifted.x
+        val cogX = 0.08f * headX + 0.25f * shX + 0.35f * hipX + 0.16f * standLegX + 0.16f * liftLegX
         val bodyHeight = standing.y - shY
-        if (bodyHeight <= 0.05f) return null
-        // x is scaled by the aspect ratio so the lean is in real proportions.
-        val lean = (cogX - standing.x) * aspect / bodyHeight
-        return Pose(oneLegUp, lean)
+        if (bodyHeight <= 1f) return null
+        return Pose(oneLegUp, (cogX - standing.x) / bodyHeight)
     }
 }
+ 
