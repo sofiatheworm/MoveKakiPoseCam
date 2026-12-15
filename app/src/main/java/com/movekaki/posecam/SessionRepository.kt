@@ -6,7 +6,6 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
 import com.google.firebase.firestore.FieldValue
-import com.movekaki.posecam.data.ExerciseType
 import java.time.LocalDate
 import java.util.Date
 
@@ -19,23 +18,20 @@ import java.util.Date
  *   patients/{patientId}/sessions/{sessionId} one document per set (see save() for the fields)
  *   patients/{patientId}/dailySummary/{date}  totals per day, for frequency and trends
  *
- * PATIENT_ID is the signed-in patient's id (AppState sets it after log in). Before anyone
- * logs in, it is the test patient.
+ * For now every phone saves under one fixed test patient. When sign-in is added,
+ * replace PATIENT_ID with the signed-in patient's ID.
  */
 object SessionRepository {
-    const val TEST_PATIENT_ID = "test_patient"
-
-    /** The patient whose results are saved. Set by AppState when a patient logs in. */
-    @Volatile var PATIENT_ID: String = TEST_PATIENT_ID
+    const val PATIENT_ID = "test_patient"
     private const val TAG = "SessionRepository"
 
     /**
      * Finds the physio's active assignment for [exercise] and gives back its id and target reps,
      * or nulls if there is none (or no internet).
      */
-    fun loadAssignment(exercise: ExerciseType, onLoaded: (assignmentId: String?, targetReps: Int?) -> Unit) {
+    fun loadAssignment(exercise: Exercise, onLoaded: (assignmentId: String?, targetReps: Int?) -> Unit) {
         Firebase.firestore.collection("patients").document(PATIENT_ID).collection("assignments")
-            .whereEqualTo("exerciseId", exercise.dbId)
+            .whereEqualTo("exerciseId", exerciseId(exercise))
             .whereEqualTo("active", true)
             .limit(1)
             .get()
@@ -55,11 +51,10 @@ object SessionRepository {
      * average score (out of 100) over all sets saved today.
      */
     fun save(
-        exercise: ExerciseType,
+        exercise: Exercise,
         assignmentId: String?,
         state: RehabState,
         targetAngle: Float,
-        extra: Map<String, Any?> = emptyMap(),
         onDone: (error: String?, todayAverage: Int?) -> Unit,
     ) {
         val db = Firebase.firestore
@@ -68,11 +63,10 @@ object SessionRepository {
         val now = System.currentTimeMillis()
 
         // Make sure the patient document exists, so the website can list patients.
-        patientRef.set(mapOf("lastActive" to now), SetOptions.merge())
+        patientRef.set(mapOf("name" to "Test Patient"), SetOptions.merge())
 
-        val session = hashMapOf<String, Any?>(
-            "exercise" to exercise.dbId,
-            "exerciseId" to exercise.dbId,   // same as "exercise", matches assignments.exerciseId
+        val session = hashMapOf(
+            "exercise" to exerciseId(exercise),
             "assignmentId" to assignmentId,
             "startedAt" to Timestamp(Date(state.startedAtMillis ?: now)),
             "endedAt" to Timestamp(Date(now)),
@@ -91,7 +85,6 @@ object SessionRepository {
             ),
             "reviewedByPhysio" to false,
         )
-        session.putAll(extra) // e.g. the rowing game details
 
         patientRef.collection("sessions").add(session)
             .addOnSuccessListener {
@@ -111,7 +104,7 @@ object SessionRepository {
      * Uses a transaction so two sets saved at once can't overwrite each other.
      */
     private fun updateDailySummary(
-        exercise: ExerciseType,
+        exercise: Exercise,
         state: RehabState,
         score: Int,
         onDone: (todayAverage: Int?) -> Unit,
@@ -138,7 +131,7 @@ object SessionRepository {
                     "accuracyTotal" to accuracyTotal,
                     "averageScore" to averageScore,                                                // out of 100
                     "averageAccuracy" to Math.round(accuracyTotal.toDouble() / sessions).toInt(), // out of 100
-                    "exercises" to FieldValue.arrayUnion(exercise.dbId),
+                    "exercises" to FieldValue.arrayUnion(exerciseId(exercise)),
                 ),
                 SetOptions.merge(),
             )
@@ -149,5 +142,12 @@ object SessionRepository {
                 Log.e(TAG, "Updating daily summary failed", e)
                 onDone(null)
             }
+    }
+
+    /** The exercise name stored in the database. The website uses the same names. */
+    fun exerciseId(exercise: Exercise): String = when (exercise) {
+        Exercise.SHOULDER_RAISE -> "shoulder_raise"
+        Exercise.KNEE_ANGLES -> "knee_angles"
+        Exercise.BALANCE -> "balance_one_leg"
     }
 }
