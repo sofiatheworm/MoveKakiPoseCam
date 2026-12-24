@@ -61,6 +61,7 @@ import com.movekaki.posecam.game.BalanceState
 import com.movekaki.posecam.i18n.T
 import com.movekaki.posecam.pose.KP
 import com.movekaki.posecam.pose.Person
+import com.movekaki.posecam.util.BalanceAudio
 import kotlin.math.abs
 
 /** Colours of the books, bottom to top. */
@@ -92,6 +93,27 @@ fun BalanceScreen(app: AppState) {
         val window = (context as? ComponentActivity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    // ---- music and sound effects (made in code, see util/BalanceAudio.kt) ----
+    val audio = remember { BalanceAudio() }
+    var muted by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        audio.startMusic()
+        onDispose { audio.release() }
+    }
+    // pause the music when the app goes to the background, carry on when it comes back
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> audio.pauseMusic()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> audio.startMusic()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
     }
 
     var players by remember { mutableIntStateOf(1) }
@@ -130,8 +152,20 @@ fun BalanceScreen(app: AppState) {
         if (text != null) app.speaker.say(text, interrupt = true, allowRepeat = true)
     }
 
-    // redraw every screen frame while books are falling
+    // sound effects: books hitting the floor, and a jingle for 15 seconds
     val fellTimes = states.map { it.fellAtMillis }
+    val playedFalls = remember { mutableSetOf<Long>() }
+    LaunchedEffect(fellTimes) {
+        fellTimes.filterNotNull().filter { it !in playedFalls }.forEach { playedFalls += it; audio.booksFall() }
+    }
+    val wins = states.take(players).count { it.phase == BalancePhase.WON }
+    var lastWins by remember { mutableIntStateOf(0) }
+    LaunchedEffect(wins) {
+        if (wins > lastWins) audio.win()
+        lastWins = wins
+    }
+
+    // redraw every screen frame while books are falling
     LaunchedEffect(fellTimes) {
         val last = fellTimes.filterNotNull().maxOrNull() ?: return@LaunchedEffect
         while (System.currentTimeMillis() - last < FALL_ANIM_MS + 100) {
@@ -176,6 +210,11 @@ fun BalanceScreen(app: AppState) {
                 Text(overlay, color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(16.dp))
             }
             BigButton("🔄", Modifier.align(Alignment.TopEnd).padding(6.dp), color = Color(0x88000000)) { useFront = !useFront }
+            // music and sound on / off
+            BigButton(if (muted) "🔇" else "🔊", Modifier.align(Alignment.TopStart).padding(6.dp), color = Color(0x88000000)) {
+                muted = !muted
+                audio.muted = muted
+            }
         }
     }
 
