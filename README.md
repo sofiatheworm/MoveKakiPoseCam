@@ -1,157 +1,220 @@
-# MoveKaki PoseCam (starter)
+# MoveKaki PoseCam
 
-One screen: camera preview, YOLO11-Pose running on every frame, the 17-keypoint skeleton drawn
-over the video, and two exercise modes you pick at the bottom:
+MoveKaki is an Android rehabilitation and movement game for patients, physiotherapists,
+and family members. It uses the phone camera and a YOLO pose model to count exercise
+repetitions, provide form feedback, track sessions, and turn rehabilitation into a
+rowing race.
 
-- **Shoulder raise** (default): rep counter with a 1.5 s hold, arm angle, and form messages
-  ("Keep shoulders level!", "Hold steady: 0.8s", ...). Ported from the team's Python script.
-- **Knee angles**: live left/right knee angles.
+The app supports English, Malay, Mandarin, and Tamil, and can run in demo mode without
+a camera or pose model.
 
-Front and back camera, a button to hide the skeleton, and a Reset button for the rep count.
+## Features
 
-Stack: Kotlin, Jetpack Compose, CameraX, LiteRT (TensorFlow Lite).
+- **Two built-in exercises**
+  - Shoulder raise: shoulder-level form check, arm angle, hold timer, and rep counting
+  - Seated knee extension: side-view knee angle, upright-posture check, hold timer, and
+    rep counting
+- **Physio-configured exercises**
+  - Loads the patient's assigned exercises and settings from Firebase
+  - Uses angle, hold-time, pace, target-range, side, and correction rules from Firestore
+  - Supports custom exercises without a separate Android analyser for each exercise
+- **Movement games**
+  - One-person and two-person rowing games
+  - Optional two-phone family race using a room code
+  - One-leg balance game with a book-on-the-head challenge
+- **Progress and account support**
+  - Local session history and streak tracking
+  - Firebase Authentication and Firestore session sync
+  - Physiotherapist exercise plans and patient-specific rep targets
+  - EQ-5D questionnaire and patient progress views
+- **Kaki pet**
+  - A virtual otter that gains or loses fullness and happiness
+  - Earned food and session rewards
+- **Accessibility**
+  - Spoken exercise instructions and feedback
+  - Multiple languages
+  - Front and back cameras
+  - Portrait and landscape layouts
+  - Optional tracking-number overlay for tuning
 
-## Open and run (Android Studio)
+## Technology
 
-1. Unzip, then in Android Studio choose **File > Open** and pick the `MoveKakiPoseCam` folder.
-2. Let Gradle sync. If Studio offers to upgrade the Android Gradle Plugin or libraries, it is
-   fine to accept.
-3. The stock test model is already at `app/src/main/assets/pose.tflite`, so it runs as is.
-4. Plug in an Android phone (Android 8.0+, USB debugging on) and press **Run**.
-   An emulator works too but its camera is fake, so use a real phone for testing poses.
-5. Allow camera access. Stand back so your whole body is in frame.
+- Kotlin 2.4.21
+- Jetpack Compose with Material 3
+- Android Gradle Plugin 8.13.0 / Gradle 8.13
+- CameraX 1.5.0
+- LiteRT 2.3.0
+- Firebase Authentication and Cloud Firestore
+- YOLO11-Pose / YOLOv8-Pose TensorFlow Lite model
 
-The panel at the top shows reps and form messages (or knee angles, 180° = straight leg), the person confidence,
-the inference time per frame and what model was loaded (input size and output shape).
-If the model is missing or broken, the panel says so in red instead of crashing.
+Minimum Android SDK: API 26 (Android 8.0). Compile and target SDK: 36.
 
-## The model contract (agree on this with whoever trains the model)
+## Open and run
 
-The app expects **one file**: `app/src/main/assets/pose.tflite`.
+1. Open the repository in Android Studio.
+2. Allow Gradle to download and sync the project.
+3. Confirm that `app/google-services.json` belongs to a Firebase project that has
+   Authentication and Firestore enabled.
+4. Use a real Android phone for camera testing.
+5. Run the `app` configuration.
+6. Allow camera access when prompted.
 
-| Thing | What the app expects |
+```bash
+./gradlew assembleDebug
+```
+
+The debug APK is written to:
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+For the fastest setup, the stock pose model is already included at
+`app/src/main/assets/pose.tflite`.
+
+## Firebase setup
+
+The app supports Firebase-backed accounts and physiotherapy plans. It reads
+`app/google-services.json` from the configured Firebase project.
+
+Enable at least:
+
+- Firebase Authentication
+- Cloud Firestore
+
+The app also expects Firestore documents matching the data classes in
+`app/src/main/java/data/`. See `FirestoreModels.kt`, `Accounts.kt`, `CloudSync.kt`,
+and `Repository.kt` for the implemented document and field names.
+
+The repository includes a demo-friendly local state and demo mode. Demo mode can be
+enabled in Settings to simulate movement and results when a camera or model is not
+available.
+
+## Using the app
+
+1. Create or log in to an account, or select a family-player account.
+2. Kaki's home screen shows the current exercise streak and assigned physiotherapist
+   message.
+3. Choose **Start Exercise**.
+4. Choose one player, two players on the same phone, or a family race with another
+   phone.
+5. Follow the selected exercise instructions and position the full required joints in
+   view.
+6. Finish the target number of reps to see the result screen.
+7. Session results award food, update the pet, update streaks, and sync to Firestore
+   for patient accounts.
+
+The balance game is available from the exercise picker and keeps the phone in landscape
+TV-style mode.
+
+## Pose model
+
+The app loads one model from:
+
+```text
+app/src/main/assets/pose.tflite
+```
+
+The stock model is a YOLO11n-pose export with a 320 x 320 input and a
+`[1, 56, 2100]`-style output. It is loaded and parsed by
+`app/src/main/java/pose/PoseDetector.kt`.
+
+### Model contract
+
+| Setting | Requirement |
 |---|---|
-| Architecture | Ultralytics YOLO11-Pose (any size: n/s/m), or YOLOv8-Pose |
-| Classes | 1 class (person) |
-| Keypoints | 17, in COCO order (nose, eyes, ears, shoulders, elbows, wrists, hips, knees, ankles) with visibility, i.e. `kpt_shape: [17, 3]` |
-| Format | `.tflite` exported with `yolo export ... format=tflite` |
-| Input | Read from the file automatically. Any square size works (640 default; 320 is faster). Both NCHW `[1,3,640,640]` (Ultralytics 8.4+) and NHWC `[1,640,640,3]` (older Ultralytics) are handled |
-| Precision | float32 (the default export). Recommended for now |
-| NMS | Leave it off (the default). Output is `[1, 56, 8400]` for 640 input |
+| Model format | TensorFlow Lite / LiteRT `.tflite` |
+| Architecture | YOLO11-Pose or YOLOv8-Pose |
+| Classes | One person class |
+| Keypoints | 17 COCO keypoints in COCO order |
+| Keypoint data | x, y, and visibility for each keypoint |
+| Input | Float32 square image; channels-first or channels-last layout |
+| Output | `[1, 56, N]` or `[1, N, 56]` |
+| NMS | Not required in the exported model |
 
-What the app does with it (`PoseDetector.kt`):
+The detector supports both of these input layouts:
 
-- **Pre-processing:** the upright camera frame is letterboxed to the model input size
-  (scaled to fit, padded with gray 114, like Ultralytics), converted to RGB, values 0..1,
-  in whatever layout the model's input asks for.
-- **Output parsing (default export):** shape `[1, 56, N]`. For each of the N candidates:
-  `cx, cy, w, h, conf`, then 17 × `(x, y, visibility)`. Coordinates come out normalized 0..1 to
-  the input size in a tflite export; the app also handles pixel coordinates.
-- It keeps the **single most confident person** (above 0.35). That fits home physio with one
-  user in front of the camera. Keypoints under 0.5 visibility are not drawn or used for angles.
+- `[1, 3, inputSize, inputSize]`
+- `[1, inputSize, inputSize, 3]`
 
-### Things that WOULD break the app (tell the app side first)
+It letterboxes the upright camera frame, preserves aspect ratio, and handles normalized
+or pixel-coordinate model outputs.
 
-- Changing the number or order of keypoints (for example adding foot points, or a custom set).
-  The parser, skeleton and angles all assume COCO-17.
-- Training with more than one class.
-- Exporting to a different format (ONNX, NCNN, etc.) instead of `.tflite`.
+Changing keypoint count or order breaks the joint-angle logic. Export with a person-only
+model and 17 COCO keypoints.
 
-Anything else (model size, input size, more training data, quantization) is a drop-in swap.
+## Exporting a model
 
-## Test now with the stock model
-
-`app/src/main/assets/pose.tflite` is the stock **yolo11n-pose** (trained on COCO by
-Ultralytics), exported with Ultralytics 8.4.231 at `imgsz=320` (faster on mid-range phones).
-Its input is `[1, 3, 320, 320]` float32 and its output `[1, 56, 2100]`. It was checked on a test image with
-the same pre-processing and parsing the app uses.
-
-To make it yourself (Python 3.10+, **Linux or macOS**; on Windows use WSL or Google Colab,
-because Ultralytics' tflite export does not run on Windows):
+Ultralytics pose export can be run on Linux, macOS, or Google Colab. It is not
+recommended on native Windows.
 
 ```bash
 pip install ultralytics litert-torch ai-edge-litert
 yolo export model=yolo11n-pose.pt format=tflite imgsz=320
 ```
 
-That downloads `yolo11n-pose.pt` and creates `yolo11n-pose.tflite` next to it.
-(Older Ultralytics versions put it at `yolo11n-pose_saved_model/yolo11n-pose_float32.tflite`
-instead; that file works in the app too.) Copy it to `app/src/main/assets/pose.tflite`.
+Copy the exported `.tflite` file to:
 
-## Swap in your friend's trained model
-
-1. Your friend exports their trained weights with the **same command**, just pointing at their file:
-
-   ```bash
-   yolo export model=runs/pose/train/weights/best.pt format=tflite imgsz=320
-   ```
-
-   320 is what the team chose for speed. 640 also works; the app reads the size from the file.
-
-2. Take the `best.tflite` it creates, rename it to `pose.tflite`, and replace the file in
-   `app/src/main/assets/`.
-3. Run the app again. The panel shows the loaded input size and output shape, so you can check
-   it picked up the new model.
-
-## Where the friend's ShoulderRaiseAnalyzer code went
-
-The original `ShoulderRaiseAnalyzer.kt` did three jobs: run the model, count reps, and talk to
-CameraX. Here they are split so a new model or a new exercise only touches one file:
-
-| Original | Now |
-|---|---|
-| Load model, resize, run, find best person | `PoseDetector.kt` (shared by every exercise) |
-| Angles, thresholds, hold timer, rep count, form messages | `ShoulderRaiseCounter.kt` (same thresholds: rest 35°, target 85°, hold 1.5 s, tilt 0.12) |
-| `ImageAnalysis.Analyzer` + `RehabState` callback | `analyzeFrame()` in `MainActivity.kt`, results shown in the top panel |
-| `yolo11n-pose.tflite` | `pose.tflite` |
-| `tensorflow-lite:2.16.1` + support lib | `litert:2.3.0` (the same Interpreter API, newer runtime) |
-
-Changes from the original, and why:
-
-- **Input layout.** The original packs pixels as `[1, 320, 320, 3]`. Current Ultralytics exports
-  expect `[1, 3, 320, 320]`. Both have the same byte size, so the wrong one runs without an error
-  but gives garbage keypoints. `PoseDetector` checks the model and packs the right way.
-- **Letterbox instead of stretching** the frame to a square, which is how YOLO was trained, so
-  keypoints are more accurate. Angles are corrected for the frame's aspect ratio.
-- **Hold timer resets** if the arm drops below 85° before the 1.5 s hold finishes. In the
-  original the timer kept running, so a wobble could still count as a rep.
-- **No mirroring of the frame** before inference. Only the drawing is mirrored for the front
-  camera. The rep count uses the larger of both arms, so this does not change the result.
-- The person threshold is 0.35 instead of 0.5, so elderly users in dim rooms are picked up
-  more easily. Change `CONF_THRESHOLD` in `PoseDetector.kt` if needed.
-
-## Adding another exercise
-
-Copy `ShoulderRaiseCounter.kt`, change the keypoints and thresholds, add an entry to the
-`Exercise` enum in `MainActivity.kt`, and call your counter in `analyzeFrame()`.
-
-## Where things are
-
-```
-app/src/main/java/com/movekaki/posecam/
-  MainActivity.kt   camera permission, CameraX preview + analysis, overlay drawing, angle panel
-  PoseDetector.kt   loads pose.tflite, letterbox pre-processing, runs LiteRT, parses output
-  Pose.kt           COCO keypoint indices, skeleton pairs, joint-angle maths (knee angle)
-  ShoulderRaiseCounter.kt   shoulder raise reps, hold timer and form messages
-app/src/main/assets/pose.tflite   the model
+```text
+app/src/main/assets/pose.tflite
 ```
 
-To show another joint angle, call `jointAngle(person, A, B, C, aspect)` from `Pose.kt` with the
-three keypoints, for example `Coco.LEFT_SHOULDER, Coco.LEFT_ELBOW, Coco.LEFT_WRIST` for the elbow.
+For a trained model:
 
-## Next steps (not in this starter)
+```bash
+yolo export model=runs/pose/train/weights/best.pt format=tflite imgsz=320
+```
 
-- More exercises (e.g. sit-to-stand from the knee angle).
-- GPU for speed. With LiteRT 2.x this means moving from `Interpreter` to the `CompiledModel` API.
-- Saving per-session numbers (angles, reps) for the database and website.
+The app reads the input size and layout from the model at runtime.
 
-## Notes
+## Main source layout
 
-- Versions: AGP 8.13.0, Gradle 8.13, Kotlin 2.2.20, Compose BOM 2025.09.00, CameraX 1.5.0,
-  LiteRT 2.3.0. Accepting newer versions that Studio suggests is fine.
-- This project was written without an Android SDK available, so it has not been compiled yet.
-  If the first Gradle sync or build shows an error, paste it back and it will be fixed.
-- If `org.tensorflow.lite.Interpreter` is ever reported missing with LiteRT 2.x, the fallback is
-  porting `PoseDetector.kt` to LiteRT's `CompiledModel` API; the rest of the app stays the same.
-- The stock YOLO11 weights and Ultralytics are AGPL-3.0 licensed. Fine for a student project;
-  check the licence before any commercial release.
+```text
+app/src/main/java/
+├── com/movekaki/posecam/
+│   ├── AppState.kt                 App navigation and shared state
+│   ├── KneeExtensionCounter.kt     Built-in knee rep counter
+│   ├── ShoulderRaiseCounter.kt     Built-in shoulder rep counter
+│   └── SessionRepository.kt        Local session storage
+├── data/                           Models, Firebase, settings, and repositories
+├── exercise/
+│   ├── ExerciseAnalyzers.kt        Built-in analyser adapters
+│   └── GeneralAnalyzer.kt          Database-configured exercise analyser
+├── game/                           Rowing and balance game logic
+├── i18n/                           English, Malay, Mandarin, and Tamil strings
+├── pose/
+│   ├── Person.kt                   COCO keypoints and person geometry
+│   └── PoseDetector.kt             LiteRT model loading and inference
+└── ui/
+    ├── CameraFeed.kt               CameraX binding and frame processing
+    ├── GameScreen.kt               Camera exercise and rowing race UI
+    ├── HomeScreen.kt               Patient home and Kaki pet
+    └── ...                         Other Compose screens
+```
+
+## Build configuration
+
+Important app settings are in `app/build.gradle.kts`:
+
+- `namespace`: `com.movekaki.posecam`
+- `applicationId`: `com.movekaki.posecam`
+- `compileSdk` / `targetSdk`: 36
+- `minSdk`: 26
+- Java target: 17
+- `pose.tflite` is kept uncompressed so LiteRT can memory-map it
+
+## Camera and pose notes
+
+- Stand far enough away that all required joints are visible.
+- Shoulder raises should face the phone.
+- Knee extensions should be viewed side-on.
+- The front camera is mirrored in the preview.
+- The person detector keeps up to four people and the game then assigns the largest
+  people left-to-right.
+- Demo mode can be used to test the UI and session flow without a working camera or
+  pose model.
+
+## Training and licensing notes
+
+YOLO pose weights and Ultralytics exports may be subject to AGPL-3.0. Check the applicable
+model and Ultralytics licence before commercial use.
