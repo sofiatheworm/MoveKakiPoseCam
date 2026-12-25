@@ -3,6 +3,10 @@ package com.movekaki.posecam.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,10 +53,10 @@ fun ExercisePickScreen(app: AppState) {
     fun play(ex: ExerciseType) = app.go(if (players == 3) Screen.HostRoom(ex) else Screen.Game(ex, players))
 
     @Composable
-    fun Chips() {
-        PlayerChip(T.onePlayer, players == 1) { players = 1 }
-        PlayerChip(T.twoPlayers, players == 2) { players = 2 }
-        PlayerChip(A.familyChip, players == 3) { players = 3 }
+    fun Chips(compact: Boolean = false) {
+        PlayerChip(T.onePlayer, players == 1, compact) { players = 1 }
+        PlayerChip(T.twoPlayers, players == 2, compact) { players = 2 }
+        PlayerChip(A.familyChip, players == 3, compact) { players = 3 }
     }
 
     Column(Modifier.fillMaxSize().background(MK.Cream)) {
@@ -79,45 +83,49 @@ fun ExercisePickScreen(app: AppState) {
                 BalanceCard(if (scroll) Modifier.fillMaxWidth().height(260.dp) else Modifier.weight(1f).fillMaxWidth()) { app.go(Screen.Balance) }
             }
         } else {
-            // sideways: Back, title, and who is playing, all on one line to save space
+            // sideways: one short line with Back, title and who is playing (slides sideways if needed),
+            // so the exercise cards get most of the height
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BigOutlineButton(T.back) { app.go(Screen.Home) }
-                Text(T.chooseExercise, style = MaterialTheme.typography.titleLarge, color = MK.TealDark, modifier = Modifier.weight(1f))
-                Chips()
+                PlayerChip(T.back, false, compact = true) { app.go(Screen.Home) }
+                Text(T.chooseExercise, style = MaterialTheme.typography.titleMedium, color = MK.TealDark, maxLines = 1, softWrap = false)
+                Chips(compact = true)
             }
             // Two fill the screen; with more, the cards scroll sideways.
             Row(
                 Modifier.weight(1f).fillMaxWidth()
                     .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                    .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 list.forEach { ex ->
-                    val size = if (scroll) Modifier.width(440.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()
+                    val size = if (scroll) Modifier.width(380.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()
                     ExerciseCard(ex, app.repsFor(ex), size) { play(ex) }
                 }
-                BalanceCard(if (scroll) Modifier.width(360.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()) { app.go(Screen.Balance) }
+                BalanceCard(if (scroll) Modifier.width(380.dp).fillMaxHeight() else Modifier.weight(1f).fillMaxHeight()) { app.go(Screen.Balance) }
             }
         }
     }
 }
 
 @Composable
-private fun PlayerChip(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun PlayerChip(text: String, selected: Boolean, compact: Boolean = false, onClick: () -> Unit) {
+    // compact = smaller, for the short sideways screen
     Text(
         (if (selected) "✓ " else "") + text,
-        style = MaterialTheme.typography.titleMedium,
+        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
         color = if (selected) Color.White else MK.TealDark,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
-            .heightIn(min = 72.dp)
+            .heightIn(min = if (compact) 44.dp else 72.dp)
             .background(if (selected) MK.Teal else Color.White, RoundedCornerShape(36.dp))
-            .border(4.dp, MK.Teal, RoundedCornerShape(36.dp))
+            .border(if (compact) 3.dp else 4.dp, MK.Teal, RoundedCornerShape(36.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 18.dp),
+            .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = if (compact) 10.dp else 18.dp),
     )
 }
 
@@ -146,21 +154,34 @@ private fun ExerciseCard(ex: ExerciseType, reps: Int, modifier: Modifier, onClic
     }
 }
 
-/** Card for the one-leg balance game (books on the head, 15 seconds). */
+/**
+ * Card for the one-leg balance game (books on the head, 15 seconds).
+ * Laid out like the exercise cards: title on top, then the description next to the Start button,
+ * so it fits on the short sideways screen too. The description shrinks its text to fit.
+ */
 @Composable
 private fun BalanceCard(modifier: Modifier, onClick: () -> Unit) {
     MKCard(modifier.clickable(onClick = onClick)) {
-        Column(
-            Modifier.fillMaxSize().padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        ) {
-            Text("🧍📚 Balance game", style = MaterialTheme.typography.headlineSmall, color = MK.TealDark, textAlign = TextAlign.Center)
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "Stand on one leg for 15 seconds. Keep the books on your head!",
-                style = MaterialTheme.typography.titleMedium, color = MK.Ink, textAlign = TextAlign.Center,
+                "📚 Balance game", style = MaterialTheme.typography.headlineSmall, color = MK.TealDark,
+                textAlign = TextAlign.Center, maxLines = 1, softWrap = false,
             )
-            BigButton(T.start, Modifier.fillMaxWidth(), color = MK.Orange, onClick = onClick)
+            Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    "Stand on one leg for 15 seconds. Keep the books on your head!",
+                    modifier = Modifier.weight(1f).fillMaxHeight().wrapContentHeight(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.titleMedium.copy(color = MK.Ink, textAlign = TextAlign.Center),
+                    autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 20.sp, stepSize = 1.sp),
+                )
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    BigButton(T.start, Modifier.fillMaxWidth(), color = MK.Orange, onClick = onClick)
+                }
+            }
         }
     }
 }

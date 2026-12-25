@@ -48,7 +48,15 @@ class MainActivity : ComponentActivity() {
                 }
                 // New Android versions draw the app under the navigation bar and the camera
                 // notch. safeDrawingPadding keeps every screen inside the visible area.
-                Box(Modifier.fillMaxSize().background(MK.Cream).safeDrawingPadding()) {
+                // The balance game sideways is full screen (TV mode), so it skips the padding there.
+                val tvMode = app.screen == Screen.Balance &&
+                        androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+                        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(if (tvMode) androidx.compose.ui.graphics.Color.Black else MK.Cream)
+                        .then(if (tvMode) Modifier else Modifier.safeDrawingPadding())
+                ) {
                     when (val s = app.screen) {
                         Screen.Welcome -> WelcomeScreen(app)
                         Screen.LogIn -> LogInScreen(app)

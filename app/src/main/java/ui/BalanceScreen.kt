@@ -3,12 +3,21 @@ package com.movekaki.posecam.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +45,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -53,6 +63,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.movekaki.posecam.AppState
 import com.movekaki.posecam.Screen
 import com.movekaki.posecam.game.BalanceGame
@@ -117,6 +130,27 @@ fun BalanceScreen(app: AppState) {
     }
 
     var players by remember { mutableIntStateOf(1) }
+    var fillCamera by remember { mutableStateOf(true) }
+
+    // full screen while playing sideways (TV mode): hide the status bar and the navigation bar.
+    // Swipe from the edge to see them for a moment.
+    val portraitNow = isPortrait()
+    DisposableEffect(portraitNow) {
+        val activity = context as? ComponentActivity
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (!portraitNow && window != null && controller != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            // also draw into the camera notch area, so there is no empty strip at the side
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
     val games = remember { List(2) { BalanceGame() } }
     var states by remember { mutableStateOf(List(2) { BalanceState() }) }
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -131,26 +165,8 @@ fun BalanceScreen(app: AppState) {
         states = List(2) { BalanceState(message = "Lift one foot off the floor to start") }
     }
 
-    LaunchedEffect(Unit) {
-        app.speaker.say("Balance game. Stand on one leg for 15 seconds and keep the books on your head.", interrupt = true, allowRepeat = true)
-    }
-
-    // speak when a player's game changes phase
-    val phases = states.take(players).map { it.phase }
-    LaunchedEffect(phases) {
-        val all = states.take(players)
-        val done = all.all { it.phase == BalancePhase.FELL || it.phase == BalancePhase.WON }
-        val text = when {
-            players == 2 && done -> balanceWinner(all, names)
-            players == 1 && all[0].phase == BalancePhase.WON -> "You did it! Fifteen seconds. Well done!"
-            players == 1 && all[0].phase == BalancePhase.FELL -> "Oh no, the books fell! Put both feet down to try again."
-            all.any { it.phase == BalancePhase.BALANCING } && all.none { it.phase == BalancePhase.FELL || it.phase == BalancePhase.WON } ->
-                "Go! Keep the books on your head."
-            players == 2 -> all.withIndex().firstOrNull { it.value.phase == BalancePhase.FELL }?.let { "${names[it.index]}, your books fell!" }
-            else -> null
-        }
-        if (text != null) app.speaker.say(text, interrupt = true, allowRepeat = true)
-    }
+    // no voice in the balance game (music and sound effects only): stop anything still being said
+    LaunchedEffect(Unit) { app.speaker.stop() }
 
     // sound effects: books hitting the floor, and a jingle for 15 seconds
     val fellTimes = states.map { it.fellAtMillis }
@@ -266,10 +282,140 @@ fun BalanceScreen(app: AppState) {
             Panel(Modifier.weight(0.42f).fillMaxWidth())
         }
     } else {
+        // Sideways = TV mode (phone mirrored to a TV): camera on the left, the players' stats on the right.
+        // Small controls sit on top of the camera picture so it can be as big as possible.
         Row(Modifier.fillMaxSize().background(Color.Black)) {
-            CameraBox(Modifier.weight(0.6f).fillMaxHeight().padding(8.dp))
-            Panel(Modifier.weight(0.4f).fillMaxHeight())
+            Box(Modifier.weight(0.64f).fillMaxHeight().clipToBounds().background(Color.Black)) {
+                BalanceCanvas(frame, assigned.take(players), states.take(players), players, now, Modifier.fillMaxSize(), fill = fillCamera)
+                val overlay = when {
+                    !hasCamera -> "Camera permission is needed for this game"
+                    modelOk == false -> "The pose model (pose.tflite) is missing"
+                    modelOk == null -> T.loadingAi
+                    else -> null
+                }
+                if (overlay != null) {
+                    Text(overlay, color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(16.dp))
+                }
+                // top: sound, 1 / 2 players, flip camera
+                Row(Modifier.align(Alignment.TopStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallButton(if (muted) "🔇" else "🔊") { muted = !muted; audio.muted = muted }
+                    SmallButton("1P", selected = players == 1) { if (players != 1) { players = 1; restart() } }
+                    SmallButton("2P", selected = players == 2) { if (players != 2) { players = 2; restart() } }
+                }
+                Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // fill the screen (edges cut off) or show the whole picture (black bars at the sides)
+                    SmallButton(if (fillCamera) "Fit" else "Fill") { fillCamera = !fillCamera }
+                    SmallButton("🔄") { useFront = !useFront }
+                }
+                // bottom: back and try again
+                Row(Modifier.align(Alignment.BottomStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallButton(T.back) { back() }
+                    if (states.take(players).any { it.phase != BalancePhase.READY }) {
+                        SmallButton("↻ Try again", color = MK.Orange) { restart() }
+                    }
+                }
+                // big result in the middle of the picture when the round is over
+                val all = states.take(players)
+                val banner = when {
+                    players == 2 && all.all { it.phase == BalancePhase.FELL || it.phase == BalancePhase.WON } -> "🏆 " + balanceWinner(all, names)
+                    players == 1 && all[0].phase == BalancePhase.WON -> "🏆 You win!"
+                    players == 1 && all[0].phase == BalancePhase.FELL -> "📚 The books fell!"
+                    else -> null
+                }
+                if (banner != null) {
+                    Text(
+                        banner, color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                            .background(Color(0xCC000000), RoundedCornerShape(16.dp)).padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            // stats on the right, one card per player, stacked
+            Column(
+                Modifier.weight(0.36f).fillMaxHeight().background(Color(0xFF102027)).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (i in 0 until players) {
+                    TvStats(
+                        states[i], names[i], if (players == 2) PlayerColors[i] else MK.Teal,
+                        Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            }
         }
+    }
+}
+
+/** Small button for TV mode (the controls don't need to be big there). */
+@Composable
+private fun SmallButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    color: Color = Color(0x99000000),
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(40.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = if (selected) MK.Teal else color, contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+}
+
+/** One player's stats card for TV mode: name and time, two bars, the tip, then lean, steady and best. */
+@Composable
+private fun TvStats(s: BalanceState, name: String, color: Color, modifier: Modifier) {
+    val leanPct = (abs(s.lean) / BalanceGame.FALL_LEAN * 100f).coerceIn(0f, 100f)
+    val leanColor = when {
+        abs(s.lean) < BalanceGame.STEADY_LEAN -> MK.Good
+        abs(s.lean) < BalanceGame.FALL_LEAN -> Color(0xFFD9A441)
+        else -> MK.Bad
+    }
+    val big = when (s.phase) {
+        BalancePhase.WON -> "🏆 15.0s"
+        BalancePhase.FELL -> "📚 ${"%.1f".format(balancedSeconds(s))}s"
+        BalancePhase.BALANCING -> "${"%.1f".format(s.secondsLeft)}s"
+        BalancePhase.READY -> "Ready"
+    }
+    val bigColor = when (s.phase) {
+        BalancePhase.WON -> MK.Good
+        BalancePhase.FELL -> MK.Bad
+        else -> Color.White
+    }
+    Column(
+        modifier.background(Color(0xFF1B262C), RoundedCornerShape(12.dp))
+            .border(3.dp, color, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, color = color, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+            Text(big, color = bigColor, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+        }
+        LinearProgressIndicator(
+            progress = { 1f - s.secondsLeft / BalanceGame.GAME_SECONDS },
+            modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)),
+            color = MK.Orange, trackColor = Color(0xFF37474F),
+        )
+        LinearProgressIndicator(
+            progress = { leanPct / 100f },
+            modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)),
+            color = leanColor, trackColor = Color(0xFF37474F),
+        )
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("Lean ${leanPct.toInt()}%", color = leanColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            Text("Steady ${s.stability}%", color = Color.White, fontSize = 14.sp, maxLines = 1, softWrap = false)
+            Text("Best ${"%.1f".format(s.bestSeconds)}s", color = Color(0xFFB0BEC5), fontSize = 14.sp, maxLines = 1, softWrap = false)
+        }
+        // the tip uses the space that is left, and shrinks its text to fit, so it is never cut off
+        BasicText(
+            s.message.lineSequence().first(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            style = TextStyle(color = Color(0xFFCFD8DC)),
+            autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 15.sp, stepSize = 0.5.sp),
+        )
     }
 }
 
@@ -332,15 +478,18 @@ private fun BalanceInfo(s: BalanceState, who: Pair<String, Color>?, big: Boolean
 
 /** Camera picture, and for each player: skeleton, centre-of-gravity line, and the stack of books on the head. */
 @Composable
-private fun BalanceCanvas(frame: ImageBitmap?, people: List<Person?>, states: List<BalanceState>, players: Int, now: Long, modifier: Modifier) {
+private fun BalanceCanvas(frame: ImageBitmap?, people: List<Person?>, states: List<BalanceState>, players: Int, now: Long, modifier: Modifier, fill: Boolean = false) {
     Canvas(modifier) {
         val img = frame ?: return@Canvas
-        // fit the picture inside the box (same as the race screen)
-        val scale = minOf(size.width / img.width, size.height / img.height)
+        // fit = whole picture inside the box (black bars), fill = picture covers the box (edges cut off)
+        val scale = if (fill) maxOf(size.width / img.width, size.height / img.height)
+        else minOf(size.width / img.width, size.height / img.height)
         val dw = img.width * scale
         val dh = img.height * scale
         val ox = (size.width - dw) / 2f
         val oy = (size.height - dh) / 2f
+        // bottom of the picture that can be seen (the books land here)
+        val floorY = minOf(oy + dh, size.height)
         drawImage(img, dstOffset = IntOffset(ox.toInt(), oy.toInt()), dstSize = IntSize(dw.toInt(), dh.toInt()))
         fun map(x: Float, y: Float) = Offset(ox + x * scale, oy + y * scale)
 
@@ -374,12 +523,12 @@ private fun BalanceCanvas(frame: ImageBitmap?, people: List<Person?>, states: Li
 
             // line from the head straight down: where the centre of gravity should be
             if (s.phase == BalancePhase.BALANCING) {
-                drawLine(Color.White.copy(alpha = 0.5f), headTop, Offset(headTop.x, oy + dh), 4f)
+                drawLine(Color.White.copy(alpha = 0.5f), headTop, Offset(headTop.x, floorY), 4f)
             }
 
             val fellAt = s.fellAtMillis
             if (s.phase == BalancePhase.FELL && fellAt != null) {
-                drawFallingBooks(headTop, bookW, bookH, s.tiltDegrees, ((now - fellAt).coerceAtLeast(0L)) / 1000f, oy + dh)
+                drawFallingBooks(headTop, bookW, bookH, s.tiltDegrees, ((now - fellAt).coerceAtLeast(0L)) / 1000f, floorY)
             } else {
                 drawBookStack(headTop, bookW, bookH, s.tiltDegrees)
             }
